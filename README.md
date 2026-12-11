@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="88" align="left" alt="RESONANCE-FDTD icon" hspace="18">
+
 # RESONANCE-FDTD
 
 [![CI](https://github.com/kazah-png/resonance-fdtd/actions/workflows/ci.yml/badge.svg)](https://github.com/kazah-png/resonance-fdtd/actions/workflows/ci.yml)
@@ -7,6 +9,11 @@ physical-modelling synthesizer** written from scratch in C++20.  It integrates
 the damped stiff-plate equation, a nonlinear Kirchhoff-Carrier string and a 3D
 room at audio rate, with explicit AVX2/FMA and NEON stencil kernels, a wait-free
 SPSC command path and a binaural (Woodworth ITD + head-shadow) output stage.
+
+`#audio-dsp` `#dsp` `#fdtd` `#physical-modeling` `#synthesizer` `#acoustics`
+`#cpp20` `#simd` `#avx2` `#neon` `#real-time-audio` `#binaural`
+
+<br clear="left">
 
 The headline verification: **eight analytical membrane eigenmodes reproduced to
 within 0.15 %** (requirement: < 0.5 %), **1,000,000-sample Lyapunov runs** with
@@ -180,7 +187,7 @@ include/spatial/    binaural HRTF
 include/io/         WAV writer, lock-free audio engine
 src/                implementations (AVX2/NEON + scalar fallbacks)
 tests/              CFL, modal FFT, ring-buffer stress, SIMD equivalence
-docs/               acoustics math, real-time DSP notes, engineering report
+docs/               acoustics math, real-time DSP notes, engineering report, icon
 tools/              WAV analyser (pure Python)
 ```
 
