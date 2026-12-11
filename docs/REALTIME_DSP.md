@@ -1,0 +1,195 @@
+# Real-time DSP engineering notes
+
+The audio path is designed so that the callback never allocates, never locks and
+never performs a syscall.  This document describes the mechanisms and the
+places where that contract could be broken.
+
+---
+
+## 1. Threading model
+
+```
+UI / scheduler thread                 audio thread
+----------------------                ------------
+Command (trivially copyable)  --->    SpscRingBuffer<Command, 256>
+                                      pops all pending commands once per frame
+                                      string -> soundboard -> room -> binaural
+                                      writes left[] / right[] in place
+```
+
+Only one producer and one consumer are allowed.  In `--realtime` mode the
+Windows message loop (keyboard) is the producer and the waveOut fill loop is the
+consumer.  In `--render-demo` the scheduler runs in the same thread as the
+engine, but still goes through the same queue, so the real-time path is
+exercised.
+
+### SPSC ring buffer
+
+* `std::atomic<std::size_t>` write/read indices, each on its own 64-byte cache
+  line (`alignas(64)`).
+* Producer: `write.load(relaxed)`, `read.load(acquire)`, store payload, then
+  `write.store(release)`.
+* Consumer: `read.load(relaxed)`, `write.load(acquire)`, load payload, then
+  `read.store(release)`.
+* Capacity is a power of two (256 commands); the modulo is a mask.
+* The payload must be trivially copyable; `Command` is a 1-byte enum plus four
+  floats.
+
+The 3,000,000-message stress test crosses thread boundaries with sequence
+numbers and checksum payloads, and verifies overflow/underflow semantics.
+
+### Command set
+
+| command | fields |
+|---------|--------|
+| `StrikeGong` | x, y, force, duration ms |
+| `StrikeBoard` | x, y, force, duration ms |
+| `PluckString` | position, amplitude |
+| `BowString` | position, speed, force, duration ms |
+| `Retune` | fundamental Hz |
+| `Azimuth` | degrees |
+| `Reset` | — |
+| `SetMasterGain` | gain |
+
+Commands are applied at the start of a frame (or at a 64-frame block boundary
+during offline rendering), which is sample-accurate enough for percussion
+gestures and keeps the hot loop branch-free in the common case.
+
+---
+
+## 2. Allocation policy
+
+All grids, filter states, delay lines and the command queue are allocated in
+`AudioEngine::init` / `configure`.  The callback only:
+
+* pops commands,
+* calls `step()` on preallocated grids,
+* performs arithmetic and writes to the caller's buffers.
+
+`std::vector` is used inside the string and room **configuration** only.  No
+container grows during `process`.  `std::function` is not used in the callback.
+No `new`, `malloc`, `mutex`, `fstream`, `printf` or OS call occurs in
+`AudioEngine::process`.
+
+The only platform call in the real-time path is the waveOut driver reading the
+prepared buffers; the fill loop calls `Sleep(2)` only when no buffer is ready.
+
+---
+
+## 3. Memory layout and SIMD
+
+`SimdGrid2D` / `SimdGrid3D`:
+
+* base pointer allocated with 32-byte alignment (`std::aligned_alloc` on
+  POSIX, `_aligned_malloc` on Windows),
+* row stride padded to a multiple of 8 floats (32 bytes) so every row start is
+  aligned and AVX2 does not split cache lines,
+* `pad` ghost cells on each side (2 for the 13-point stencil, 1 for the room),
+* logical node `(i,j)` lives at `row(j)[i]`, where `row(j)` already includes the
+  vertical and horizontal padding.  `row[-1]`, `row[nx]` are valid ghost cells.
+
+The kernels are compiled three times:
+
+```
+#if defined(__AVX2__)     -> 8-wide _mm256_* + FMA
+#elif defined(__ARM_NEON) -> 4-wide float32x4_t + vmlaq_n_f32
+#else                     -> scalar reference
+#endif
+```
+
+The AVX2 loop processes 8 columns per iteration with unaligned loads (rows are
+aligned, but the `i-1` / `i+1` accesses are not) and a scalar tail.  The FMA
+helpers fall back to `mul + add` if `__FMA__` is not defined.
+
+Kernels:
+
+* `laplacian2d` — 5-point,
+* `biharmonic2d` — 13-point,
+* `plate_combine` — the 6-array update,
+* `laplacian3d` — 7-point,
+* `room_combine` — the 4-array update.
+
+`test_simd_kernels` compares every vector kernel against the scalar reference on
+random smooth fields, including the padding.
+
+`RESONANCE_NATIVE=OFF` still builds and runs correctly; it simply selects the
+scalar path.
+
+---
+
+## 4. Denormals and numerical hygiene
+
+On x86 the engine sets FTZ/DAZ (`_mm_setcsr(_mm_getcsr() | 0x8040)`) in
+`enable_denormal_flush()`.  A decaying gong tail of several minutes otherwise
+lands in denormal range and can cost an order of magnitude in CPU time.
+
+Every output sample is checked with `std::isfinite` before the soft clipper; a
+non-finite value is replaced by zero instead of poisoning the output buffer.
+
+The soft clipper is a Padé approximation of tanh,
+
+$$
+\mathrm{clip}(x)=\frac{x(27+x^2)}{27+9x^2},\qquad |x|\le3,
+$$
+
+which maps ±3 to ±1 and is monotone and cheap.
+
+---
+
+## 5. Real-time backend (Windows)
+
+`--realtime` uses `waveOut` with:
+
+* 16-bit PCM, 2 channels, 48 kHz,
+* 4 buffers of 512 frames (42 ms total latency),
+* `CALLBACK_NULL`, polled from the main loop,
+* `WHDR_DONE` polling with `Sleep(2)` when no buffer is ready,
+* keyboard control (`g`, `p`, `b`, `a`/`d`, `r`, `q`) through `_kbhit`.
+
+The demo schedule is also played automatically, so the mode is immediately
+audible.  On non-Windows platforms the flag prints a headless message; the
+engine itself is platform-neutral.
+
+Offline rendering uses the same `process()` function, a 64-frame block schedule
+and a second pass that normalises the peak to 0.9 and applies a 20 ms fade-out.
+No dither is applied because the demo is 32-bit float; the 24-bit writer rounds
+and clamps.
+
+---
+
+## 6. Performance envelope
+
+Default demo patch on an Intel i5-12400F (6 cores, but the engine is single
+threaded), GCC 16.2, `-O3 -march=native`:
+
+| stage | grid | cost |
+|-------|------|------|
+| gong plate | 59×59, free | 5-point + 13-point + combine, every sample |
+| soundboard | 57×43, clamped | 5-point + 13-point + combine, every sample |
+| string | 129 nodes | 3-point + 5-point, every sample |
+| room | 32×24×20 | 7-point, every 2 frames |
+| binaural | 1024-sample delay lines | 2 reads + 3 filters |
+
+The 6.4 s demo renders in ≈5.8 s wall time (≈0.91× real-time CPU).  The
+bottleneck is the biharmonic stencil.  Ideas for further gains:
+
+1. fuse the Laplacian and biharmonic loops to halve memory traffic,
+2. run the soundboard at half rate (its highest meaningful modes are below
+   2 kHz),
+3. process the plate and room on separate threads with a lock-free barrier
+   (the current engine is deliberately single-threaded for determinism).
+
+---
+
+## 7. Safety checklist
+
+- [x] No allocation in `process()`
+- [x] No mutex / condition variable
+- [x] No syscall in `process()`
+- [x] Lock-free SPSC command queue
+- [x] 32-byte aligned grids, padded strides
+- [x] Scalar fallback for non-AVX2/NEON CPUs
+- [x] Denormal flush on x86
+- [x] Non-finite guard and soft clip
+- [x] CFL check at configure time, automatic coarsening
+- [x] Long-run stability tests (10^6 samples)

@@ -1,0 +1,212 @@
+# RESONANCE-FDTD
+
+[![CI](https://github.com/kazah-png/resonance-fdtd/actions/workflows/ci.yml/badge.svg)](https://github.com/kazah-png/resonance-fdtd/actions/workflows/ci.yml)
+
+A real-time **2D/3D finite-difference time-domain (FDTD) acoustic wave solver and
+physical-modelling synthesizer** written from scratch in C++20.  It integrates
+the damped stiff-plate equation, a nonlinear Kirchhoff-Carrier string and a 3D
+room at audio rate, with explicit AVX2/FMA and NEON stencil kernels, a wait-free
+SPSC command path and a binaural (Woodworth ITD + head-shadow) output stage.
+
+The headline verification: **eight analytical membrane eigenmodes reproduced to
+within 0.15 %** (requirement: < 0.5 %), **1,000,000-sample Lyapunov runs** with
+monotone energy decay, and a 6.4 s stereo demo that renders **faster than
+real time** on a single core.
+
+---
+
+## Quick start
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DRESONANCE_NATIVE=ON
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+
+./build/resonance-fdtd --render-demo demo_gong_and_string.wav
+./build/resonance-fdtd --info
+./build/resonance-fdtd --realtime          # Windows: waveOut + keyboard
+```
+
+Presets: `gong`, `string`, `bow`, `demo`.
+
+```
+./build/resonance-fdtd --render gong gong.wav
+./build/resonance-fdtd --render string string.wav
+```
+
+`--info` prints the generated grids, CFL margins, SIMD backend and room
+decimation.  On Windows the binary is statically linked against the GCC runtime.
+
+---
+
+## What is simulated
+
+### Damped stiff plate / membrane
+
+The 2D soundboard and gong integrate
+
+$$
+\frac{\partial^2 u}{\partial t^2}
+ = c^2 \nabla^2 u - \kappa^2 \nabla^4 u
+ - 2\sigma_0 \frac{\partial u}{\partial t}
+ + 2\sigma_1 \frac{\partial}{\partial t}\nabla^2 u
+ + F(x,y,t)
+$$
+
+on an isotropic grid.  The 5-point Laplacian and the 13-point biharmonic stencil
+give the Chladni-like inharmonic partials; `sigma0` sets the global $T_{60}$ and
+`sigma1` adds frequency-dependent material loss.  Clamped, simply supported and
+free edges are supported.
+
+### Nonlinear Kirchhoff-Carrier string
+
+$$
+\frac{\partial^2 u}{\partial t^2}
+ = \left(c_0^2 + \frac{EA}{2\rho L}\int_0^L\left(\frac{\partial u}{\partial x}\right)^2 dx\right)
+   \frac{\partial^2 u}{\partial x^2}
+ - \kappa_s^2 \frac{\partial^4 u}{\partial x^4}
+ - 2\sigma_0 \frac{\partial u}{\partial t}
+$$
+
+The stretching integral raises the tension during the attack, producing the
+characteristic **pitch glide** that settles as the amplitude decays.  Excitation
+supports a triangular pluck, a raised-cosine mallet strike and a stick-slip bow
+friction model.  The string drives the wooden soundboard through its bridge
+velocity.
+
+### 3D room, radiation and binaural pickup
+
+The plate velocity field is sent through a high-passed radiation bus into a
+$32\times24\times20$ 3D FDTD room ($p_{tt}=c^2\nabla^2 p-2\sigma_0 p_t$) with
+locally reacting walls.  Each face has a one-pole reflection filter, so high
+frequencies are absorbed more than lows.  A virtual head inside the room is
+rendered with Woodworth ITD (fractional delay), interaural level difference,
+head-shadow low-pass and a pinna resonance.
+
+### Real-time constraints
+
+* The audio callback performs **no allocation, no locking and no syscalls**.
+* UI events travel through a 256-slot cache-line-padded wait-free SPSC ring
+  buffer.
+* Grids are 32-byte aligned with a padded stride so AVX2 loads are cheap.
+* Denormals are flushed on x86.
+* The room runs at a decimated internal rate (2× at 48 kHz) with a CFL-checked
+  time step.
+* Free-plate edges use the natural Kirchhoff ghost conditions plus a thin lossy
+  rim/corner pad (a physical mounting loss) to remove a weakly growing
+  corner mode of the extrapolated biharmonic stencil.
+
+---
+
+## Numerical verification
+
+### Analytical eigenfrequencies
+
+A $1\,\mathrm{m}\times1\,\mathrm{m}$ simply supported membrane ($c=200$ m/s,
+65×65 nodes) is struck and the field is projected onto each analytical mode
+shape $\sin(m\pi x)\sin(n\pi y)$; each modal coordinate is FFT-analysed with
+parabolic peak interpolation.  Point-microphone spectra mix degenerate modes and
+bias naive peak picking, so the projection is essential.
+
+| mode | analytical (Hz) | measured (Hz) | error |
+|------|-----------------|---------------|-------|
+| (1,1) | 141.4214 | 141.4551 | 0.0239 % |
+| (1,2) | 223.6068 | 223.5850 | 0.0097 % |
+| (2,2) | 282.8427 | 282.7401 | 0.0363 % |
+| (1,3) | 316.2278 | 315.9584 | 0.0852 % |
+| (2,3) | 360.5551 | 360.3156 | 0.0664 % |
+| (1,4) | 412.3106 | 411.7176 | 0.1438 % |
+| (3,3) | 424.2641 | 423.8883 | 0.0886 % |
+| (2,4) | 447.2136 | 446.6836 | 0.1185 % |
+
+The residual negative error is the expected numerical dispersion of the 5-point
+Laplacian, which lowers the discrete frequency by an amount that grows with
+$k h$.  The closed-form dispersion relation used to predict this is documented
+in [docs/ACOUSTICS_MATH.md](docs/ACOUSTICS_MATH.md).
+
+### Long-run stability
+
+`test_cfl_stability` checks the von-Neumann amplification polynomial at the
+worst-case eigenvalues, then runs 1,000,000 samples of the plate and the string
+and 200,000 frames of the 3D room:
+
+```
+plate  : energy 9.82e-07 -> 5.28e-15, max|u| 1.77e-06
+string : energy 2.05e+00 -> 1.15e-62, max|u| 3.96e-03
+room   : energy 1.09e-09 -> 5.62e-37, max|p| 1.49e-18
+```
+
+No NaN/Inf, no growth, and the numerical energy decays monotonically over the
+run.
+
+### SIMD equivalence
+
+The AVX2/FMA and scalar kernels agree to float reassociation error
+($<10^{-5}$ relative for the Laplacian, $<10^{-3}$ for the raw 13-point
+biharmonic because its fourth difference is scaled by $1/h^4$).
+
+---
+
+## Demo audio
+
+`docs/audio/demo_gong_and_string.wav` — 6.4 s, 48 kHz, stereo, IEEE float32,
+peak normalised to 0.90.
+
+* nonlinear plucked string with pitch glide into a clamped wooden soundboard;
+* bowed string gesture;
+* two metallic free-edge plate strikes with evolving inharmonic partials;
+* 3D room reverb and binaural head shadow.
+
+Measured with `tools/analyze_wav.py`:
+
+```
+peak 0.900000, RMS -23.67 dBFS, DC -9.0e-06, stereo corr 0.660
+gong section (2.45 s): centroid 604 Hz
+  100-300 Hz 22.5% | 300-800 Hz 52.0% | 800-2000 Hz 24.7%
+  partials: 252, 258, 334, 592, 598, 686, 691, 891 Hz
+```
+
+The demo renders in ~5.8 s of wall time for 6.4 s of audio on an Intel
+i5-12400F (single thread, AVX2+FMA), i.e. ~0.91× real-time CPU load.
+
+---
+
+## Repository layout
+
+```
+include/dsp/        ring buffer, aligned grids + SIMD kernels, biquads, FFT
+include/physics/    CFL helpers, plate, string, room
+include/spatial/    binaural HRTF
+include/io/         WAV writer, lock-free audio engine
+src/                implementations (AVX2/NEON + scalar fallbacks)
+tests/              CFL, modal FFT, ring-buffer stress, SIMD equivalence
+docs/               acoustics math, real-time DSP notes, engineering report
+tools/              WAV analyser (pure Python)
+```
+
+## Build options
+
+| option | default | meaning |
+|--------|---------|---------|
+| `RESONANCE_NATIVE` | `ON` | `-march=native` (disable for portable binaries) |
+| `RESONANCE_WERROR` | `OFF` | warnings as errors |
+| `BUILD_TESTING` | `ON` | build the CTest suite |
+
+Requires CMake ≥ 3.20 and a C++20 compiler.  Tested with GCC 16.2 (MinGW-w64)
+and CI on Linux/macOS.
+
+## Known limitations
+
+* The explicit biharmonic scheme is expensive for very stiff plates: the CFL
+  spacing scales as $\sqrt{4\kappa\Delta t}$, so stiff gongs use coarser grids.
+* The 3D room is intentionally compact (1.92 × 1.44 × 1.2 m); its modal density
+  is low, hence the high-passed radiation bus and wall absorption.
+* The free-edge boundary is the natural Kirchhoff condition with a thin lossy
+  mounting rim; this is a deliberate stabilisation of the extrapolated
+  biharmonic stencil.
+* `--realtime` uses waveOut on Windows; other platforms should use the headless
+  renderer.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

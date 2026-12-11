@@ -1,0 +1,96 @@
+cmake_minimum_required(VERSION 3.20)
+project(resonance_fdtd VERSION 1.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+option(RESONANCE_NATIVE "Compile with -march=native" ON)
+option(RESONANCE_WERROR "Treat warnings as errors" OFF)
+
+if(MINGW)
+    # Statically link the GCC runtime so the shipped binaries run without the
+    # MinGW bin directory on PATH.
+    add_link_options(-static)
+endif()
+
+add_library(resonance_core STATIC
+    src/simd_grid.cpp
+    src/plate_2d.cpp
+    src/string_nl.cpp
+    src/room_3d.cpp
+    src/binaural.cpp
+    src/wav_writer.cpp
+    src/audio_engine.cpp
+)
+
+target_include_directories(resonance_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+
+if(MSVC)
+    target_compile_options(resonance_core PRIVATE /W4 /permissive-)
+    if(RESONANCE_WERROR)
+        target_compile_options(resonance_core PRIVATE /WX)
+    endif()
+else()
+    target_compile_options(resonance_core PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
+    if(RESONANCE_NATIVE)
+        target_compile_options(resonance_core PRIVATE -march=native)
+    endif()
+    if(RESONANCE_WERROR)
+        target_compile_options(resonance_core PRIVATE -Werror)
+    endif()
+endif()
+
+add_executable(resonance-fdtd src/main.cpp)
+target_link_libraries(resonance-fdtd PRIVATE resonance_core)
+if(WIN32)
+    target_link_libraries(resonance-fdtd PRIVATE winmm)
+endif()
+
+if(MSVC)
+    target_compile_options(resonance-fdtd PRIVATE /W4 /permissive-)
+    if(RESONANCE_NATIVE)
+        target_compile_options(resonance-fdtd PRIVATE /arch:AVX2)
+    endif()
+else()
+    target_compile_options(resonance-fdtd PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
+    if(RESONANCE_NATIVE)
+        target_compile_options(resonance-fdtd PRIVATE -march=native)
+    endif()
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    find_package(Threads REQUIRED)
+
+    add_executable(test_cfl_stability tests/test_cfl_stability.cpp)
+    target_link_libraries(test_cfl_stability PRIVATE resonance_core)
+    add_test(NAME cfl_stability COMMAND test_cfl_stability)
+
+    add_executable(test_modal_freqs tests/test_modal_freqs.cpp)
+    target_link_libraries(test_modal_freqs PRIVATE resonance_core)
+    add_test(NAME modal_frequencies COMMAND test_modal_freqs)
+
+    add_executable(test_ring_buffer tests/test_ring_buffer.cpp)
+    target_link_libraries(test_ring_buffer PRIVATE resonance_core Threads::Threads)
+    add_test(NAME ring_buffer COMMAND test_ring_buffer)
+
+    add_executable(test_simd_kernels tests/test_simd_kernels.cpp)
+    target_link_libraries(test_simd_kernels PRIVATE resonance_core)
+    add_test(NAME simd_kernels COMMAND test_simd_kernels)
+
+    foreach(test_target test_cfl_stability test_modal_freqs test_simd_kernels)
+        if(MSVC)
+            target_compile_options(${test_target} PRIVATE /W4 /permissive-)
+        else()
+            target_compile_options(${test_target} PRIVATE -Wall -Wextra -Wpedantic)
+            if(RESONANCE_NATIVE)
+                target_compile_options(${test_target} PRIVATE -march=native)
+            endif()
+        endif()
+    endforeach()
+endif()

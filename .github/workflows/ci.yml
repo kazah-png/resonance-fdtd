@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            native: "ON"
+          - os: macos-latest
+            native: "OFF"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DRESONANCE_NATIVE=${{ matrix.native }}
+          -DRESONANCE_WERROR=ON
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Numerical tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Build feature report
+        run: ./build/resonance-fdtd --info
+
+      - name: Render and verify the demo
+        run: |
+          mkdir -p build/audio
+          ./build/resonance-fdtd --render-demo build/audio/demo.wav
+          python3 tools/analyze_wav.py build/audio/demo.wav 2.45
