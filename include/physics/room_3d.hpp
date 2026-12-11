@@ -69,7 +69,6 @@ private:
     int nx_ = 0;
     int ny_ = 0;
     int nz_ = 0;
-    int pad_ = 1;
     double h_ = 0.06;
     double dt_ = 2.0 / 48000.0;
     double sigma0_ = 0.0;
