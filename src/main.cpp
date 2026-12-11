@@ -41,6 +41,7 @@ void print_help() {
         << "  resonance-fdtd --info                        build, SIMD and CFL report\n"
         << "  resonance-fdtd --help\n\n"
         << "Realtime keys:  g strike gong   p pluck string   b bow string\n"
+        << "                1-8 polyphonic notes (C3..E5)   0 all notes off\n"
         << "                a/d azimuth     r reset          q quit\n";
 }
 
@@ -281,6 +282,28 @@ int run_realtime(AudioEngine& engine, int sample_rate) {
                 case 'R': {
                     Command c;
                     c.type = Command::Type::Reset;
+                    engine.queue(c);
+                    break;
+                }
+                case '0': {
+                    Command c;
+                    c.type = Command::Type::AllNotesOff;
+                    engine.queue(c);
+                    break;
+                }
+                case '1':
+                case '2':
+                case '3':
+                case '4':
+                case '5':
+                case '6':
+                case '7':
+                case '8': {
+                    static const int notes[8] = {48, 52, 55, 60, 64, 67, 72, 76};
+                    Command c;
+                    c.type = Command::Type::NoteOn;
+                    c.a = static_cast<float>(notes[key - '1']);
+                    c.b = 0.9f;
                     engine.queue(c);
                     break;
                 }
