@@ -11,9 +11,13 @@
 #include <vector>
 
 #include "io/audio_engine.hpp"
+#include "io/midi_file.hpp"
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #include <mmsystem.h>
 #include <conio.h>
@@ -32,6 +36,7 @@ void print_help() {
         << "Usage:\n"
         << "  resonance-fdtd --render-demo <file.wav>      6.4 s stereo demo\n"
         << "  resonance-fdtd --render <preset> <file.wav>  preset: gong|string|bow|demo\n"
+        << "  resonance-fdtd --render-midi <in.mid> <out.wav>  polyphonic SMF render\n"
         << "  resonance-fdtd --realtime                    live audio + keyboard control\n"
         << "  resonance-fdtd --info                        build, SIMD and CFL report\n"
         << "  resonance-fdtd --help\n\n"
@@ -108,6 +113,36 @@ int render_preset(const std::string& preset, const std::string& path) {
     return 0;
 }
 
+int render_midi(const std::string& input, const std::string& output) {
+    resonance::MidiFile midi;
+    if (!resonance::load_midi_file(input, midi) || midi.notes.empty()) {
+        std::cerr << "Could not read MIDI notes from " << input << "\n";
+        return 2;
+    }
+    AudioEngine engine;
+    if (!engine.init(resonance::default_engine_config())) {
+        std::cerr << "Engine init failed\n";
+        return 2;
+    }
+    std::vector<ScheduledCommand> schedule;
+    schedule.reserve(midi.notes.size());
+    for (const auto& n : midi.notes) {
+        Command c;
+        c.type = n.on ? Command::Type::NoteOn : Command::Type::NoteOff;
+        c.a = static_cast<float>(n.note);
+        c.b = static_cast<float>(n.velocity) / 127.0f;
+        schedule.push_back({n.time, c});
+    }
+    const double seconds = midi.duration + 3.0;
+    if (!engine.render(output, seconds, schedule)) {
+        std::cerr << "Render failed\n";
+        return 3;
+    }
+    std::cout << "Wrote " << output << " (" << seconds << " s, " << midi.notes.size()
+              << " MIDI events, peak before norm " << engine.last_render_peak() << ")\n";
+    return 0;
+}
+
 int print_info() {
     AudioEngine engine;
     if (!engine.init(resonance::default_engine_config())) {
@@ -134,6 +169,7 @@ int print_info() {
     std::cout << "Room         : " << r.nx << "x" << r.ny << "x" << r.nz << " nodes, h="
               << r.h << " m, decimation=" << r.decimation
               << ", CFL=" << r.courant << "\n";
+    std::cout << "Polyphony    : 16 string voices (4 pools x 4), MIDI A1-A5\n";
     std::cout << "Sample rate  : 48000 Hz, stereo, lock-free SPSC command queue\n";
     return 0;
 }
@@ -332,6 +368,13 @@ int main(int argc, char** argv) {
         std::cout << "Wrote " << argv[2] << " (6.4 s, 48 kHz stereo, peak "
                   << engine.last_render_peak() << ")\n";
         return 0;
+    }
+    if (mode == "--render-midi") {
+        if (argc < 4) {
+            std::cerr << "Usage: --render-midi <in.mid> <out.wav>\n";
+            return 2;
+        }
+        return render_midi(argv[2], argv[3]);
     }
     if (mode == "--render") {
         if (argc < 4) {

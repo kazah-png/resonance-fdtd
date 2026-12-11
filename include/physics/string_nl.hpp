@@ -45,6 +45,10 @@ public:
     void bow(double position, double speed, double force, double duration_ms) noexcept;
     void set_fundamental(double frequency) noexcept;
 
+    // Per-voice damper: 1 = free ringing, < 1 = velocity loss per step
+    // (used for note-off / muting).  Values are clamped to [0.9, 1].
+    void set_damper(float coefficient) noexcept;
+
     void step() noexcept;
 
     float pickup(double position) const noexcept;        // displacement [m]
@@ -86,6 +90,7 @@ private:
     double beta_ = 0.0;
     double max_f0_ = 0.0;
     double tension_gain_ = 1.0;
+    float damper_ = 1.0f;
 
     std::vector<float> u_prev_;
     std::vector<float> u_cur_;

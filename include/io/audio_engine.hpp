@@ -2,6 +2,7 @@
 // RESONANCE-FDTD - lock-free real-time engine and offline renderer.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -26,6 +27,9 @@ struct Command {
         Azimuth,
         Reset,
         SetMasterGain,
+        NoteOn,
+        NoteOff,
+        AllNotesOff,
     };
 
     Type type = Type::Reset;
@@ -50,6 +54,7 @@ struct EngineConfig {
     double string_to_board = 700.0;
     double master_gain = 0.8;
     double highpass_hz = 30.0;
+    double stereo_width = 1.0;  // soundboard stereo pickup width
     bool enable_room = true;
 };
 
@@ -101,15 +106,33 @@ public:
     }
     bool initialized() const noexcept { return initialized_; }
     double last_render_peak() const noexcept { return last_peak_; }
+    int held_notes() const noexcept;  // polyphonic voices currently held
 
 private:
     void handle(const Command& cmd) noexcept;
     void process_frame(float& out_left, float& out_right) noexcept;
+    void note_on(int midi_note, float velocity) noexcept;
+    void note_off(int midi_note) noexcept;
+    void all_notes_off() noexcept;
+    void process_voices(float& direct_left, float& direct_right) noexcept;
+
+    struct Voice {
+        StringNL string{};
+        Binaural binaural{};
+        int note = -1;
+        std::uint64_t age = 0;
+        float pan = 0.5f;
+    };
+    static constexpr int kVoicesPerPool = 4;
+    static constexpr int kPools = 4;
+    static constexpr int kMaxVoices = kPools * kVoicesPerPool;
 
     EngineConfig cfg_{};
     Plate2D gong_{};
     Plate2D board_{};
     StringNL string_{};
+    std::array<Voice, kMaxVoices> voices_{};
+    std::uint64_t voice_counter_ = 0;
     Room3D room_{};
     Binaural binaural_{};
     SpscRingBuffer<Command, 256> queue_{};
@@ -120,6 +143,7 @@ private:
     Biquad gong_presence_{};
     Biquad gong_air_{};
     Biquad room_hp_{};
+    Biquad room_hp_side_{};
     Biquad room_send_hp_{};
     double azimuth_deg_ = 0.0;
     double last_peak_ = 0.0;

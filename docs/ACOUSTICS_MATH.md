@@ -338,3 +338,36 @@ $$
 
 The long-run tests sample this every 5,000 steps and check for NaN/Inf and
 monotone decay.  The string and room use analogous quadratic energies.
+
+---
+
+## 9. Polyphonic voice pools
+
+The polyphonic instrument uses four octave pools with four voices each:
+
+| pool | range (MIDI) | range (Hz) | string length | nodes | cell |
+|------|--------------|------------|---------------|-------|------|
+| 0 | 33–45 | 55–110 | 0.650 m | 129 | 5.08 mm |
+| 1 | 45–57 | 110–220 | 0.325 m | 65 | 5.08 mm |
+| 2 | 57–69 | 220–440 | 0.1625 m | 33 | 5.08 mm |
+| 3 | 69–81 | 440–880 | 0.08125 m | 17 | 5.08 mm |
+
+All pools share the same physical cell size and a reference wave speed
+$c_0=143$ m/s at the top note of the pool.  A note $f$ is tuned by setting
+$c_0=2Lf$ within the pool; because $c_0$ only decreases away from the pool top,
+the CFL bound computed for the top note remains valid.  The geometry is
+allocated once at start-up; note-on never resizes a buffer.
+
+Voice allocation scans the pool's four voices, preferring a released voice with
+the smallest residual amplitude, then the oldest voice.  Note-off applies a
+velocity damper,
+
+$$
+u^{n+1}\leftarrow u^n+\left(u^{n+1}-u^n\right)d,\qquad d=0.9994,
+$$
+
+which removes the note in a few tens of milliseconds while the tail keeps
+exciting the shared soundboard through the bridge velocity.  Each voice also
+has its own Woodworth binaural panner (azimuth derived from the note), and the
+soundboard is sampled at two points plus a two-microphone room pair, so a chord
+produces a decorrelated stereo field rather than a single centred source.

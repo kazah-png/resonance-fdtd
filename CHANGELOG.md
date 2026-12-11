@@ -2,6 +2,30 @@
 
 All notable changes to RESONANCE-FDTD are documented here.
 
+## 1.1.0 — 2026-12-11
+
+### Added
+
+- 16-voice polyphonic string section: four octave pools (A1–A5), four
+  preallocated `StringNL` voices per pool, least-ringing allocation and
+  oldest-voice stealing.
+- Per-voice damper (`set_damper`) for note-off and all-notes-off gestures.
+- Per-voice binaural panning, stereo soundboard pickups and a two-microphone
+  room pair for a decorrelated stereo image.
+- Standard MIDI File reader (format 0/1, tempo map, running status, note
+  on/off) and `--render-midi <in.mid> <out.wav>`.
+- `tools/make_demo_midi.py` and an 11 s polyphonic demo
+  (`docs/audio/demo_polyphony.wav`).
+- `test_polyphony` (allocation, stealing, damper, output) and `test_midi`
+  (SMF header, tempo map, event timing).
+- Stereo width controls (`EngineConfig::stereo_width`).
+
+### Changed
+
+- Default plate grids and room decimation retuned for real-time headroom with
+  the 16-voice bank (gong 49², board 49×37, room updates every 3 frames).
+- `build_info` reports 1.1.0 and `--info` lists the voice map.
+
 ## 1.0.0 — 2026-12-11
 
 Initial public release.

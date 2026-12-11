@@ -1,4 +1,4 @@
-# Engineering report — RESONANCE-FDTD 1.0.0
+# Engineering report — RESONANCE-FDTD 1.1.0
 
 Date: 2026-12-11
 Host: Windows 10.0.26300, Intel Core i5-12400F (6 cores / 12 threads)
@@ -21,7 +21,7 @@ A complete C++20 repository implementing:
 * AVX2/FMA and NEON kernels plus portable scalar fallbacks;
 * a lock-free SPSC command queue and a zero-allocation audio callback;
 * float32/24-bit WAV output, an offline renderer, a Windows real-time backend;
-* four test programs, CI, documentation and a rendered demo.
+* six test programs, CI, documentation and two rendered demos.
 
 ---
 
@@ -180,7 +180,30 @@ The same commands run in `.github/workflows/ci.yml` on Ubuntu (AVX2) and macOS
 
 ---
 
-## 7. Conclusion
+## 7. v1.1 polyphony and MIDI
+
+* Four octave pools (A1–A5), four preallocated `StringNL` voices each, with
+  least-residual then oldest-voice allocation and no allocation in the callback.
+* Per-voice damper on note-off; released tails keep exciting the shared
+  soundboard.
+* Per-voice Woodworth binaural panners, two soundboard pickups and a
+  two-microphone room pair.
+* Standard MIDI File reader (format 0/1, tempo map, running status) and
+  `--render-midi`.
+
+Measured polyphonic demo (`docs/audio/demo_polyphony.wav`, 11 s, 92 events):
+
+```
+peak 0.900000, RMS -23.21 dBFS, DC -1.0e-05, stereo corr 0.879
+centroid 704 Hz
+  0-100 19.0% | 100-300 26.8% | 300-800 35.7% | 800-2000 9.8% | 2-5k 7.0%
+```
+
+Performance after the real-time retune (gong 49², board 49×37, room decimation
+3): 6.4 s gong demo in 4.0 s (0.62×) and 11 s / 16-voice MIDI in 7.7 s (0.70×).
+The six-test suite passes in 5.9 s.
+
+## 8. Conclusion
 
 The solver meets the numerical targets (CFL margins, 10^6-sample stability,
 <0.5 % modal error), the real-time constraints (lock-free, allocation-free

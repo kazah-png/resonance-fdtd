@@ -83,6 +83,7 @@ void StringNL::reset() noexcept {
     std::fill(u_next_.begin(), u_next_.end(), 0.0f);
     bow_ = Bow{};
     tension_gain_ = 1.0;
+    damper_ = 1.0f;
 }
 
 void StringNL::pluck(double position, double amplitude) noexcept {
@@ -124,6 +125,10 @@ void StringNL::bow(double position, double speed, double force,
         1, static_cast<int>(std::lround(std::max(1.0, duration_ms) * 1.0e-3 * cfg_.sample_rate)));
     bow_.remaining = bow_.total;
     bow_.active = true;
+}
+
+void StringNL::set_damper(float coefficient) noexcept {
+    damper_ = std::clamp(coefficient, 0.9f, 1.0f);
 }
 
 void StringNL::set_fundamental(double frequency) noexcept {
@@ -197,6 +202,14 @@ void StringNL::step() noexcept {
     }
     u_next_[0] = 0.0f;
     u_next_[static_cast<std::size_t>(n_ - 1)] = 0.0f;
+
+    if (damper_ < 1.0f) {
+        for (int i = 0; i < n_; ++i) {
+            const float u = u_cur_[static_cast<std::size_t>(i)];
+            float& next = u_next_[static_cast<std::size_t>(i)];
+            next = u + (next - u) * damper_;
+        }
+    }
 
     std::swap(u_prev_, u_cur_);
     std::swap(u_cur_, u_next_);

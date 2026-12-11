@@ -55,6 +55,15 @@ Commands are applied at the start of a frame (or at a 64-frame block boundary
 during offline rendering), which is sample-accurate enough for percussion
 gestures and keeps the hot loop branch-free in the common case.
 
+### Voice allocation
+
+`NoteOn` selects one of four preallocated voices in the matching octave pool
+(least residual amplitude, then oldest), retunes it by changing `c0`, resets its
+state and plucks it.  No allocation or growth occurs.  `NoteOff` sets a damper
+coefficient that is applied as a velocity loss per step; the released voice
+keeps running until it is stolen, and its bridge velocity continues to excite
+the shared soundboard.  `AllNotesOff` damps every held note.
+
 ---
 
 ## 2. Allocation policy
@@ -164,14 +173,16 @@ threaded), GCC 16.2, `-O3 -march=native`:
 
 | stage | grid | cost |
 |-------|------|------|
-| gong plate | 59×59, free | 5-point + 13-point + combine, every sample |
-| soundboard | 57×43, clamped | 5-point + 13-point + combine, every sample |
-| string | 129 nodes | 3-point + 5-point, every sample |
-| room | 32×24×20 | 7-point, every 2 frames |
-| binaural | 1024-sample delay lines | 2 reads + 3 filters |
+| gong plate | 49×49, free | 5-point + 13-point + combine, every sample |
+| soundboard | 49×37, clamped | 5-point + 13-point + combine, every sample |
+| lead string | 129 nodes | 3-point + 5-point, every sample |
+| polyphonic bank | 4×(129+65+33+17) nodes | 16 voices, every sample |
+| room | 32×24×20 | 7-point, every 3 frames |
+| binaural | 1 master + 16 voice panners | delay reads + filters |
 
-The 6.4 s demo renders in ≈5.8 s wall time (≈0.91× real-time CPU).  The
-bottleneck is the biharmonic stencil.  Ideas for further gains:
+The 6.4 s gong demo renders in ≈4.0 s wall time (0.62× real-time CPU) and the
+11 s, 16-voice MIDI demo in ≈7.7 s (0.70×).  The bottleneck is the biharmonic
+stencil; the voice bank costs well under 10 % of the budget.  Ideas for further gains:
 
 1. fuse the Laplacian and biharmonic loops to halve memory traffic,
 2. run the soundboard at half rate (its highest meaningful modes are below

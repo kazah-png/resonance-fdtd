@@ -50,6 +50,9 @@ public:
 
     void set_listener(double x, double y, double z) noexcept;
     float microphone() const noexcept { return mic_; }
+    float microphone_at(double x, double y, double z) const noexcept {
+        return sample_at(x, y, z);
+    }
 
     double energy() const noexcept;
     double max_pressure() const noexcept;

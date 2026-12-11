@@ -29,7 +29,7 @@ EngineConfig default_engine_config() {
     cfg.sample_rate = 48000.0;
 
     cfg.gong.sample_rate = cfg.sample_rate;
-    cfg.gong.nx = 73;
+    cfg.gong.nx = 49;
     cfg.gong.ny = 73;
     cfg.gong.length_x = 0.72;
     cfg.gong.length_y = 0.72;
@@ -42,7 +42,7 @@ EngineConfig default_engine_config() {
     cfg.gong.oversample = 1;
 
     cfg.board.sample_rate = cfg.sample_rate;
-    cfg.board.nx = 57;
+    cfg.board.nx = 49;
     cfg.board.ny = 43;
     cfg.board.length_x = 0.60;
     cfg.board.length_y = 0.45;
@@ -70,7 +70,7 @@ EngineConfig default_engine_config() {
     cfg.room.t60 = 2.0;
     cfg.room.wall_reflection = 0.88;
     cfg.room.hf_absorption = 0.28;
-    cfg.room.decimation = 2;
+    cfg.room.decimation = 3;
 
     cfg.gain_gong = 75.0;
     cfg.gain_board = 1600.0;
@@ -105,6 +105,35 @@ bool AudioEngine::init(const EngineConfig& cfg) {
         gong_.configure(cfg_.gong);
         board_.configure(cfg_.board);
         string_.configure(cfg_.string);
+
+        // Four octave pools, four voices each: A1 (55 Hz) to A5 (880 Hz).
+        // Each pool shares one string gauge and cell size; voices are retuned
+        // by changing c0.  All buffers are allocated here, never in the
+        // audio callback.
+        constexpr double kBaseHz = 55.0;
+        constexpr double kStringC0 = 143.0;
+        constexpr double kStringH = 0.00508;
+        for (int p = 0; p < kPools; ++p) {
+            const double top = kBaseHz * std::pow(2.0, p + 1);
+            const double length = kStringC0 / (2.0 * top);
+            const int nodes =
+                std::max(9, static_cast<int>(std::lround(length / kStringH)) + 1);
+            StringConfig sc = cfg_.string;
+            sc.length = length;
+            sc.nodes = nodes;
+            sc.fundamental = top;
+            for (int v = 0; v < kVoicesPerPool; ++v) {
+                Voice& voice = voices_[static_cast<std::size_t>(p * kVoicesPerPool + v)];
+                voice.string.configure(sc);
+                voice.binaural.configure(cfg_.sample_rate);
+                voice.binaural.set_source(0.0f);
+                voice.note = -1;
+                voice.age = 0;
+                voice.pan = 0.5f;
+            }
+        }
+        voice_counter_ = 0;
+
         room_.configure(cfg_.room);
         binaural_.configure(cfg_.sample_rate);
         binaural_.set_source(0.0f);
@@ -117,6 +146,7 @@ bool AudioEngine::init(const EngineConfig& cfg) {
         gong_presence_ = Biquad::peaking(cfg_.sample_rate, 700.0, 0.7, 5.0);
         gong_air_ = Biquad::peaking(cfg_.sample_rate, 3000.0, 0.6, 6.0);
         room_hp_ = Biquad::highpass(cfg_.sample_rate, 170.0, 0.707);
+        room_hp_side_ = Biquad::highpass(cfg_.sample_rate, 170.0, 0.707);
         room_send_hp_ = Biquad::highpass(cfg_.sample_rate, 190.0, 0.707);
         azimuth_deg_ = 0.0;
         initialized_ = true;
@@ -154,6 +184,12 @@ void AudioEngine::handle(const Command& cmd) noexcept {
             gong_.reset();
             board_.reset();
             string_.reset();
+            for (Voice& v : voices_) {
+                v.string.reset();
+                v.binaural.reset();
+                v.note = -1;
+                v.age = 0;
+            }
             room_.reset();
             binaural_.reset();
             binaural_.set_source(static_cast<float>(azimuth_deg_ * kDegToRad));
@@ -164,11 +200,114 @@ void AudioEngine::handle(const Command& cmd) noexcept {
             gong_presence_.reset();
             gong_air_.reset();
             room_hp_.reset();
+            room_hp_side_.reset();
             room_send_hp_.reset();
             break;
         case Command::Type::SetMasterGain:
             cfg_.master_gain = std::clamp(static_cast<double>(cmd.a), 0.0, 2.0);
             break;
+        case Command::Type::NoteOn:
+            note_on(static_cast<int>(std::lround(cmd.a)), cmd.b);
+            break;
+        case Command::Type::NoteOff:
+            note_off(static_cast<int>(std::lround(cmd.a)));
+            break;
+        case Command::Type::AllNotesOff:
+            all_notes_off();
+            break;
+    }
+}
+
+int AudioEngine::held_notes() const noexcept {
+    int count = 0;
+    for (const Voice& v : voices_) {
+        if (v.note >= 0) ++count;
+    }
+    return count;
+}
+
+void AudioEngine::note_on(int midi_note, float velocity) noexcept {
+    if (velocity <= 0.0f) {
+        note_off(midi_note);
+        return;
+    }
+    const int note = std::clamp(midi_note, 33, 81);
+    const double f = 440.0 * std::pow(2.0, (note - 69) / 12.0);
+    const int pool = std::clamp(static_cast<int>(std::floor(std::log2(f / 55.0))), 0,
+                                kPools - 1);
+    const int base = pool * kVoicesPerPool;
+
+    int slot = -1;
+    float quietest = 1.0e9f;
+    for (int v = 0; v < kVoicesPerPool; ++v) {
+        const Voice& voice = voices_[static_cast<std::size_t>(base + v)];
+        if (voice.note >= 0) continue;
+        const float amp = voice.string.max_amplitude();
+        if (amp < quietest) {
+            quietest = amp;
+            slot = v;
+        }
+    }
+    if (slot < 0) {
+        std::uint64_t oldest = UINT64_MAX;
+        for (int v = 0; v < kVoicesPerPool; ++v) {
+            const Voice& voice = voices_[static_cast<std::size_t>(base + v)];
+            if (voice.age < oldest) {
+                oldest = voice.age;
+                slot = v;
+            }
+        }
+    }
+
+    Voice& voice = voices_[static_cast<std::size_t>(base + slot)];
+    voice.string.set_damper(1.0f);
+    voice.string.reset();
+    voice.string.set_fundamental(f);
+    const float pos = 0.14f + 0.04f * static_cast<float>(note % 5) / 4.0f;
+    const float amp = 0.0008f + 0.0030f * std::clamp(velocity, 0.0f, 1.0f);
+    voice.string.pluck(pos, amp);
+    voice.note = note;
+    voice.age = ++voice_counter_;
+    voice.pan = std::clamp(static_cast<float>(note - 33) / 48.0f, 0.0f, 1.0f);
+    voice.binaural.set_source((voice.pan - 0.5f) * 2.2f);
+}
+
+void AudioEngine::note_off(int midi_note) noexcept {
+    for (Voice& v : voices_) {
+        if (v.note == midi_note) {
+            v.string.set_damper(0.9994f);
+            v.note = -1;
+        }
+    }
+}
+
+void AudioEngine::all_notes_off() noexcept {
+    for (Voice& v : voices_) {
+        if (v.note >= 0) {
+            v.string.set_damper(0.9994f);
+            v.note = -1;
+        }
+    }
+}
+
+void AudioEngine::process_voices(float& direct_left, float& direct_right) noexcept {
+    direct_left = 0.0f;
+    direct_right = 0.0f;
+    const float gain = static_cast<float>(cfg_.gain_string) * 0.30f;
+    for (Voice& v : voices_) {
+        if (v.age == 0 && v.note < 0) continue;
+        v.string.step();
+        const float bv = v.string.bridge_velocity();
+        if (v.note >= 0 || std::abs(bv) > 1.0e-10f) {
+            board_.add_force(0.30 + 0.40 * v.pan, 0.42,
+                             bv * static_cast<float>(cfg_.string_to_board) * 0.35f);
+        }
+        const float s = v.string.pickup(0.24) * gain;
+        float vl = 0.0f;
+        float vr = 0.0f;
+        v.binaural.process(s, vl, vr);
+        direct_left += vl;
+        direct_right += vr;
     }
 }
 
@@ -188,6 +327,10 @@ void AudioEngine::process(float* left, float* right, int frames) noexcept {
         const float bridge_v = string_.bridge_velocity();
         board_.add_force(0.78, 0.42, bridge_v * static_cast<float>(cfg_.string_to_board));
 
+        float voice_left = 0.0f;
+        float voice_right = 0.0f;
+        process_voices(voice_left, voice_right);
+
         gong_.step();
         board_.step();
 
@@ -195,7 +338,14 @@ void AudioEngine::process(float* left, float* right, int frames) noexcept {
         const float gong_voiced = gong_air_.process(gong_presence_.process(
             gong_notch_.process(gong_hp_.process(gong_raw))));
         const float g = gong_voiced * static_cast<float>(cfg_.gain_gong);
-        const float b = board_.pickup(0.72, 0.30) * static_cast<float>(cfg_.gain_board);
+        const float board_l = board_.pickup(0.34, 0.38);
+        const float board_r = board_.pickup(0.69, 0.57);
+        const float board_mid = 0.5f * (board_l + board_r);
+        const float b = board_mid * static_cast<float>(cfg_.gain_board);
+        const float side_l =
+            (board_l - board_mid) * static_cast<float>(cfg_.gain_board * cfg_.stereo_width);
+        const float side_r =
+            (board_r - board_mid) * static_cast<float>(cfg_.gain_board * cfg_.stereo_width);
         const float s = string_.pickup(0.22) * static_cast<float>(cfg_.gain_string);
 
         const float rad = room_send_hp_.process(
@@ -204,17 +354,26 @@ void AudioEngine::process(float* left, float* right, int frames) noexcept {
         room_.add_source(0.5, 0.5, 0.22,
                          rad * static_cast<float>(cfg_.plate_to_room));
         room_.step();
-        const float rv = cfg_.enable_room
-                             ? room_hp_.process(room_.microphone()) *
-                                   static_cast<float>(cfg_.gain_room)
-                             : 0.0f;
+        float rv = 0.0f;
+        float rside = 0.0f;
+        if (cfg_.enable_room) {
+            const float room_l = room_.microphone_at(0.36, 0.55, 0.62);
+            const float room_r = room_.microphone_at(0.64, 0.55, 0.62);
+            const float room_mid = 0.5f * (room_l + room_r);
+            const float room_side = 0.5f * (room_l - room_r);
+            const float gain_room = static_cast<float>(cfg_.gain_room);
+            rv = room_hp_.process(room_mid) * gain_room;
+            rside = room_hp_side_.process(room_side) * gain_room * 1.6f;
+        }
 
         float mono = g + b + s + rv;
         float l = 0.0f;
         float r = 0.0f;
         binaural_.process(mono, l, r);
-        l = dc_left_.process(l) * static_cast<float>(cfg_.master_gain);
-        r = dc_right_.process(r) * static_cast<float>(cfg_.master_gain);
+        l = dc_left_.process(l + voice_left + side_l + rside) *
+            static_cast<float>(cfg_.master_gain);
+        r = dc_right_.process(r + voice_right + side_r - rside) *
+            static_cast<float>(cfg_.master_gain);
 
         left[i] = std::isfinite(l) ? soft_clip(l) : 0.0f;
         right[i] = std::isfinite(r) ? soft_clip(r) : 0.0f;
@@ -333,7 +492,7 @@ void enable_denormal_flush() noexcept {
 
 std::string build_info() {
     std::ostringstream os;
-    os << "RESONANCE-FDTD 1.0.0";
+    os << "RESONANCE-FDTD 1.1.0";
     os << " | SIMD: " << simd_backend();
 #if defined(__clang__)
     os << " | compiler: clang " << __clang_major__ << "." << __clang_minor__;

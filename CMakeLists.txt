@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(resonance_fdtd VERSION 1.0.0 LANGUAGES CXX)
+project(resonance_fdtd VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -25,6 +25,7 @@ add_library(resonance_core STATIC
     src/room_3d.cpp
     src/binaural.cpp
     src/wav_writer.cpp
+    src/midi_file.cpp
     src/audio_engine.cpp
 )
 
@@ -32,6 +33,9 @@ target_include_directories(resonance_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inc
 
 if(MSVC)
     target_compile_options(resonance_core PRIVATE /W4 /permissive-)
+    if(RESONANCE_NATIVE)
+        target_compile_options(resonance_core PRIVATE /arch:AVX2)
+    endif()
     if(RESONANCE_WERROR)
         target_compile_options(resonance_core PRIVATE /WX)
     endif()
@@ -83,7 +87,16 @@ if(BUILD_TESTING)
     target_link_libraries(test_simd_kernels PRIVATE resonance_core)
     add_test(NAME simd_kernels COMMAND test_simd_kernels)
 
-    foreach(test_target test_cfl_stability test_modal_freqs test_simd_kernels)
+    add_executable(test_polyphony tests/test_polyphony.cpp)
+    target_link_libraries(test_polyphony PRIVATE resonance_core)
+    add_test(NAME polyphony COMMAND test_polyphony)
+
+    add_executable(test_midi tests/test_midi.cpp)
+    target_link_libraries(test_midi PRIVATE resonance_core)
+    add_test(NAME midi_parser COMMAND test_midi)
+
+    foreach(test_target test_cfl_stability test_modal_freqs test_simd_kernels
+            test_polyphony test_midi)
         if(MSVC)
             target_compile_options(${test_target} PRIVATE /W4 /permissive-)
         else()

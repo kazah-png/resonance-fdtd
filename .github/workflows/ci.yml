@@ -42,3 +42,5 @@ jobs:
           mkdir -p build/audio
           ./build/resonance-fdtd --render-demo build/audio/demo.wav
           python3 tools/analyze_wav.py build/audio/demo.wav 2.45
+          ./build/resonance-fdtd --render-midi docs/audio/demo_polyphony.mid build/audio/poly.wav
+          python3 tools/analyze_wav.py build/audio/poly.wav 2.0
