@@ -2,6 +2,17 @@
 
 All notable changes to RESONANCE-FDTD are documented here.
 
+## 1.4.0 — 2026-12-14
+
+### Changed
+
+- Plate substep fused into a single Laplacian + biharmonic + combine + force
+  pass with scalar, AVX2/FMA and NEON kernels.
+- 1.84× faster plate substep in a controlled 59×59 benchmark; identical modal
+  frequencies and long-run energy behaviour.
+- `test_simd_kernels` now compares the fused kernel with and without stiffness.
+- Version 1.4.0 in CMake and `build_info`.
+
 ## 1.3.0 — 2026-12-14
 
 ### Added

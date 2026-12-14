@@ -159,6 +159,15 @@ void plate_combine_scalar(float* un, const float* u, const float* up,
                           const float* bih, const Grid2DView& view,
                           const PlateUpdateCoefficients& c, int y0, int y1);
 
+// Fused plate substep: computes the Laplacian, the optional biharmonic, the
+// leapfrog combine and the external force in a single pass.  Writes the new
+// state and the current Laplacian (for the next sigma1 term).
+void plate_step2d_scalar(float* un, float* lap, const float* u, const float* up,
+                         const float* lap_prev, const float* force,
+                         const Grid2DView& view, const PlateUpdateCoefficients& c,
+                         float inv_h2, float inv_h4, float dt2, bool biharmonic,
+                         int y0, int y1);
+
 void laplacian3d_scalar(float* dst, const float* src, const Grid3DView& view,
                         float inv_h2, int z0, int z1);
 void room_combine_scalar(float* pn, const float* p, const float* pp,
@@ -173,6 +182,11 @@ void plate_combine_simd(float* un, const float* u, const float* up,
                         const float* lap, const float* lap_prev,
                         const float* bih, const Grid2DView& view,
                         const PlateUpdateCoefficients& c, int y0, int y1);
+void plate_step2d_simd(float* un, float* lap, const float* u, const float* up,
+                       const float* lap_prev, const float* force,
+                       const Grid2DView& view, const PlateUpdateCoefficients& c,
+                       float inv_h2, float inv_h4, float dt2, bool biharmonic,
+                       int y0, int y1);
 void laplacian3d_simd(float* dst, const float* src, const Grid3DView& view,
                       float inv_h2, int z0, int z1);
 void room_combine_simd(float* pn, const float* p, const float* pp,
@@ -196,6 +210,14 @@ inline void plate_combine(float* un, const float* u, const float* up,
                           const float* bih, const Grid2DView& view,
                           const PlateUpdateCoefficients& c, int y0, int y1) {
     plate_combine_simd(un, u, up, lap, lap_prev, bih, view, c, y0, y1);
+}
+inline void plate_step2d(float* un, float* lap, const float* u, const float* up,
+                         const float* lap_prev, const float* force,
+                         const Grid2DView& view, const PlateUpdateCoefficients& c,
+                         float inv_h2, float inv_h4, float dt2, bool biharmonic,
+                         int y0, int y1) {
+    plate_step2d_simd(un, lap, u, up, lap_prev, force, view, c, inv_h2, inv_h4,
+                      dt2, biharmonic, y0, y1);
 }
 inline void laplacian3d(float* dst, const float* src, const Grid3DView& view,
                         float inv_h2, int z0, int z1) {

@@ -150,6 +150,40 @@ void plate_combine_scalar(float* un, const float* u, const float* up,
     }
 }
 
+void plate_step2d_scalar(float* un, float* lap, const float* u, const float* up,
+                         const float* lap_prev, const float* force,
+                         const Grid2DView& view, const PlateUpdateCoefficients& c,
+                         float inv_h2, float inv_h4, float dt2, bool biharmonic,
+                         int y0, int y1) {
+    const int nx = view.nx;
+    for (int j = y0; j < y1; ++j) {
+        const float* s = view.row(u, j);
+        const float* sn = view.row(u, j - 1);
+        const float* sp = view.row(u, j + 1);
+        const float* sn2 = view.row(u, j - 2);
+        const float* sp2 = view.row(u, j + 2);
+        const float* uu = view.row(up, j);
+        const float* lp = view.row(lap_prev, j);
+        const float* ff = view.row(force, j);
+        float* dst = view.row(un, j);
+        float* dl = view.row(lap, j);
+        for (int i = 0; i < nx; ++i) {
+            const float axis = s[i - 1] + s[i + 1] + sn[i] + sp[i];
+            const float l = (axis - 4.0f * s[i]) * inv_h2;
+            float b = 0.0f;
+            if (biharmonic) {
+                const float diagonal = sn[i - 1] + sn[i + 1] + sp[i - 1] + sp[i + 1];
+                const float axis2 = s[i - 2] + s[i + 2] + sn2[i] + sp2[i];
+                b = (20.0f * s[i] - 8.0f * axis + 2.0f * diagonal + axis2) * inv_h4;
+            }
+            float acc = c.u * s[i] + c.up * uu[i] + c.lap * l + c.bih * b +
+                        c.s1 * (l - lp[i]) + dt2 * ff[i];
+            dst[i] = acc;
+            dl[i] = l;
+        }
+    }
+}
+
 void laplacian3d_scalar(float* dst, const float* src, const Grid3DView& view,
                         float inv_h2, int z0, int z1) {
     for (int k = z0; k < z1; ++k) {
@@ -308,6 +342,103 @@ void plate_combine_avx2(float* un, const float* u, const float* up,
             d[i] = c.u * uu[i] + c.up * uup[i] + c.lap * ll[i] + c.bih * bb[i] +
                    c.s1 * (ll[i] - lp[i]);
         }
+    }
+}
+
+template <bool Biharmonic>
+void plate_step2d_avx2_impl(float* un, float* lap, const float* u, const float* up,
+                            const float* lap_prev, const float* force,
+                            const Grid2DView& view, const PlateUpdateCoefficients& c,
+                            float inv_h2, float inv_h4, float dt2, int y0, int y1) {
+    const __m256 cu = _mm256_set1_ps(c.u);
+    const __m256 cup = _mm256_set1_ps(c.up);
+    const __m256 cl = _mm256_set1_ps(c.lap);
+    [[maybe_unused]] const __m256 cb = _mm256_set1_ps(c.bih);
+    const __m256 cs = _mm256_set1_ps(c.s1);
+    const __m256 dt = _mm256_set1_ps(dt2);
+    const __m256 ih2 = _mm256_set1_ps(inv_h2);
+    [[maybe_unused]] const __m256 ih4 = _mm256_set1_ps(inv_h4);
+    const __m256 four = _mm256_set1_ps(4.0f);
+    [[maybe_unused]] const __m256 eight = _mm256_set1_ps(8.0f);
+    [[maybe_unused]] const __m256 two = _mm256_set1_ps(2.0f);
+    [[maybe_unused]] const __m256 twenty = _mm256_set1_ps(20.0f);
+    const __m256 zero = _mm256_setzero_ps();
+    for (int j = y0; j < y1; ++j) {
+        const float* s = view.row(u, j);
+        const float* sn = view.row(u, j - 1);
+        const float* sp = view.row(u, j + 1);
+        const float* sn2 = view.row(u, j - 2);
+        const float* sp2 = view.row(u, j + 2);
+        const float* uu = view.row(up, j);
+        const float* lp = view.row(lap_prev, j);
+        const float* ff = view.row(force, j);
+        float* dst = view.row(un, j);
+        float* dl = view.row(lap, j);
+        int i = 0;
+        for (; i + 8 <= view.nx; i += 8) {
+            const __m256 v = _mm256_loadu_ps(s + i);
+            const __m256 vp = _mm256_loadu_ps(uu + i);
+            const __m256 lpv = _mm256_loadu_ps(lp + i);
+            const __m256 fv = _mm256_loadu_ps(ff + i);
+            const __m256 axis = _mm256_add_ps(
+                _mm256_add_ps(_mm256_loadu_ps(s + i - 1), _mm256_loadu_ps(s + i + 1)),
+                _mm256_add_ps(_mm256_loadu_ps(sn + i), _mm256_loadu_ps(sp + i)));
+            const __m256 l = _mm256_mul_ps(
+                _mm256_sub_ps(axis, _mm256_mul_ps(v, four)), ih2);
+            [[maybe_unused]] __m256 b = zero;
+            if constexpr (Biharmonic) {
+                const __m256 diag = _mm256_add_ps(
+                    _mm256_add_ps(_mm256_loadu_ps(sn + i - 1),
+                                  _mm256_loadu_ps(sn + i + 1)),
+                    _mm256_add_ps(_mm256_loadu_ps(sp + i - 1),
+                                  _mm256_loadu_ps(sp + i + 1)));
+                const __m256 axis2 = _mm256_add_ps(
+                    _mm256_add_ps(_mm256_loadu_ps(s + i - 2),
+                                  _mm256_loadu_ps(s + i + 2)),
+                    _mm256_add_ps(_mm256_loadu_ps(sn2 + i),
+                                  _mm256_loadu_ps(sp2 + i)));
+                b = _mm256_mul_ps(twenty, v);
+                b = fnma(eight, axis, b);
+                b = fma(two, diag, b);
+                b = _mm256_add_ps(b, axis2);
+                b = _mm256_mul_ps(b, ih4);
+            }
+            __m256 acc = _mm256_mul_ps(cu, v);
+            acc = fma(cup, vp, acc);
+            acc = fma(cl, l, acc);
+            if constexpr (Biharmonic) acc = fma(cb, b, acc);
+            acc = fma(cs, _mm256_sub_ps(l, lpv), acc);
+            acc = fma(dt, fv, acc);
+            _mm256_storeu_ps(dst + i, acc);
+            _mm256_storeu_ps(dl + i, l);
+        }
+        for (; i < view.nx; ++i) {
+            const float axis = s[i - 1] + s[i + 1] + sn[i] + sp[i];
+            const float l = (axis - 4.0f * s[i]) * inv_h2;
+            float b = 0.0f;
+            if constexpr (Biharmonic) {
+                const float diagonal = sn[i - 1] + sn[i + 1] + sp[i - 1] + sp[i + 1];
+                const float axis2 = s[i - 2] + s[i + 2] + sn2[i] + sp2[i];
+                b = (20.0f * s[i] - 8.0f * axis + 2.0f * diagonal + axis2) * inv_h4;
+            }
+            dst[i] = c.u * s[i] + c.up * uu[i] + c.lap * l + c.bih * b +
+                     c.s1 * (l - lp[i]) + dt2 * ff[i];
+            dl[i] = l;
+        }
+    }
+}
+
+void plate_step2d_avx2(float* un, float* lap, const float* u, const float* up,
+                       const float* lap_prev, const float* force,
+                       const Grid2DView& view, const PlateUpdateCoefficients& c,
+                       float inv_h2, float inv_h4, float dt2, bool biharmonic,
+                       int y0, int y1) {
+    if (biharmonic) {
+        plate_step2d_avx2_impl<true>(un, lap, u, up, lap_prev, force, view, c,
+                                     inv_h2, inv_h4, dt2, y0, y1);
+    } else {
+        plate_step2d_avx2_impl<false>(un, lap, u, up, lap_prev, force, view, c,
+                                      inv_h2, inv_h4, dt2, y0, y1);
     }
 }
 
@@ -470,6 +601,87 @@ void plate_combine_neon(float* un, const float* u, const float* up,
     }
 }
 
+template <bool Biharmonic>
+void plate_step2d_neon_impl(float* un, float* lap, const float* u, const float* up,
+                            const float* lap_prev, const float* force,
+                            const Grid2DView& view, const PlateUpdateCoefficients& c,
+                            float inv_h2, float inv_h4, float dt2, int y0, int y1) {
+    (void)inv_h4;
+    for (int j = y0; j < y1; ++j) {
+        const float* s = view.row(u, j);
+        const float* sn = view.row(u, j - 1);
+        const float* sp = view.row(u, j + 1);
+        const float* sn2 = view.row(u, j - 2);
+        const float* sp2 = view.row(u, j + 2);
+        const float* uu = view.row(up, j);
+        const float* lp = view.row(lap_prev, j);
+        const float* ff = view.row(force, j);
+        float* dst = view.row(un, j);
+        float* dl = view.row(lap, j);
+        int i = 0;
+        for (; i + 4 <= view.nx; i += 4) {
+            const float32x4_t v = vld1q_f32(s + i);
+            const float32x4_t vp = vld1q_f32(uu + i);
+            const float32x4_t lpv = vld1q_f32(lp + i);
+            const float32x4_t fv = vld1q_f32(ff + i);
+            const float32x4_t axis = vaddq_f32(
+                vaddq_f32(vld1q_f32(s + i - 1), vld1q_f32(s + i + 1)),
+                vaddq_f32(vld1q_f32(sn + i), vld1q_f32(sp + i)));
+            const float32x4_t l = vmulq_n_f32(
+                vsubq_f32(axis, vmulq_n_f32(v, 4.0f)), inv_h2);
+            [[maybe_unused]] float32x4_t b = vdupq_n_f32(0.0f);
+            if constexpr (Biharmonic) {
+                const float32x4_t diag = vaddq_f32(
+                    vaddq_f32(vld1q_f32(sn + i - 1), vld1q_f32(sn + i + 1)),
+                    vaddq_f32(vld1q_f32(sp + i - 1), vld1q_f32(sp + i + 1)));
+                const float32x4_t axis2 = vaddq_f32(
+                    vaddq_f32(vld1q_f32(s + i - 2), vld1q_f32(s + i + 2)),
+                    vaddq_f32(vld1q_f32(sn2 + i), vld1q_f32(sp2 + i)));
+                b = vmulq_n_f32(v, 20.0f);
+                b = vmlaq_n_f32(b, axis, -8.0f);
+                b = vmlaq_n_f32(b, diag, 2.0f);
+                b = vaddq_f32(b, axis2);
+                b = vmulq_n_f32(b, inv_h4);
+            }
+            float32x4_t acc = vmulq_n_f32(v, c.u);
+            acc = vmlaq_n_f32(acc, vp, c.up);
+            acc = vmlaq_n_f32(acc, l, c.lap);
+            if constexpr (Biharmonic) acc = vmlaq_n_f32(acc, b, c.bih);
+            acc = vmlaq_n_f32(acc, vsubq_f32(l, lpv), c.s1);
+            acc = vmlaq_n_f32(acc, fv, dt2);
+            vst1q_f32(dst + i, acc);
+            vst1q_f32(dl + i, l);
+        }
+        for (; i < view.nx; ++i) {
+            const float axis = s[i - 1] + s[i + 1] + sn[i] + sp[i];
+            const float l = (axis - 4.0f * s[i]) * inv_h2;
+            float b = 0.0f;
+            if constexpr (Biharmonic) {
+                const float diagonal = sn[i - 1] + sn[i + 1] + sp[i - 1] + sp[i + 1];
+                const float axis2 = s[i - 2] + s[i + 2] + sn2[i] + sp2[i];
+                b = (20.0f * s[i] - 8.0f * axis + 2.0f * diagonal + axis2) * inv_h4;
+            }
+            dst[i] = c.u * s[i] + c.up * uu[i] + c.lap * l + c.bih * b +
+                     c.s1 * (l - lp[i]) + dt2 * ff[i];
+            dl[i] = l;
+        }
+    }
+}
+
+void plate_step2d_neon(float* un, float* lap, const float* u, const float* up,
+                       const float* lap_prev, const float* force,
+                       const Grid2DView& view, const PlateUpdateCoefficients& c,
+                       float inv_h2, float inv_h4, float dt2, bool biharmonic,
+                       int y0, int y1) {
+    if (biharmonic) {
+        plate_step2d_neon_impl<true>(un, lap, u, up, lap_prev, force, view, c,
+                                     inv_h2, inv_h4, dt2, y0, y1);
+    } else {
+        plate_step2d_neon_impl<false>(un, lap, u, up, lap_prev, force, view, c,
+                                      inv_h2, inv_h4, dt2, y0, y1);
+    }
+}
+
 void laplacian3d_neon(float* dst, const float* src, const Grid3DView& view,
                       float inv_h2, int z0, int z1) {
     for (int k = z0; k < z1; ++k) {
@@ -583,6 +795,23 @@ void plate_combine_simd(float* un, const float* u, const float* up,
     plate_combine_neon(un, u, up, lap, lap_prev, bih, view, c, y0, y1);
 #else
     plate_combine_scalar(un, u, up, lap, lap_prev, bih, view, c, y0, y1);
+#endif
+}
+
+void plate_step2d_simd(float* un, float* lap, const float* u, const float* up,
+                       const float* lap_prev, const float* force,
+                       const Grid2DView& view, const PlateUpdateCoefficients& c,
+                       float inv_h2, float inv_h4, float dt2, bool biharmonic,
+                       int y0, int y1) {
+#if defined(__AVX2__)
+    plate_step2d_avx2(un, lap, u, up, lap_prev, force, view, c, inv_h2, inv_h4, dt2,
+                      biharmonic, y0, y1);
+#elif defined(__ARM_NEON)
+    plate_step2d_neon(un, lap, u, up, lap_prev, force, view, c, inv_h2, inv_h4, dt2,
+                      biharmonic, y0, y1);
+#else
+    plate_step2d_scalar(un, lap, u, up, lap_prev, force, view, c, inv_h2, inv_h4, dt2,
+                        biharmonic, y0, y1);
 #endif
 }
 

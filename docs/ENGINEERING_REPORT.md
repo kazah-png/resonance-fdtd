@@ -1,4 +1,4 @@
-# Engineering report — RESONANCE-FDTD 1.3.0
+# Engineering report — RESONANCE-FDTD 1.4.0
 
 Date: 2026-12-11
 Host: Windows 10.0.26300, Intel Core i5-12400F (6 cores / 12 threads)
@@ -231,7 +231,25 @@ centroid 706 Hz
   bend events in the last bar.
 * Measured demo: RMS −22.50 dBFS, stereo correlation 0.886, centroid 706 Hz.
 
-## 10. Conclusion
+## 10. v1.4 fused plate kernel
+
+The Laplacian, biharmonic, leapfrog combine and force injection are now one
+pass (`plate_step2d`) with scalar, AVX2/FMA and NEON implementations.  The
+biharmonic branch is selected at compile time.
+
+Controlled benchmark (59×59, 20,000 steps, AVX2):
+
+```
+three-pass: 0.092 s
+fused:      0.050 s   (1.84×)
+```
+
+The 8-mode modal table and the 1M-sample energy/CFL results are identical to the
+previous implementation; only float reassociation differs.  `test_simd_kernels`
+compares the scalar and vector fused kernels with and without κ.  The demo
+renders in ≈4–5 s for 6.4 s and the 11 s MIDI in ≈8 s on this host.
+
+## 11. Conclusion
 
 The solver meets the numerical targets (CFL margins, 10^6-sample stability,
 <0.5 % modal error), the real-time constraints (lock-free, allocation-free

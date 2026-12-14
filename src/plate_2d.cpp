@@ -96,7 +96,6 @@ void Plate2D::configure(const PlateConfig& cfg) {
     u_next_.resize(nx_, ny_, pad_);
     lap_.resize(nx_, ny_, pad_);
     lap_prev_.resize(nx_, ny_, pad_);
-    bih_.resize(nx_, ny_, pad_);
     force_.resize(nx_, ny_, pad_);
 
     coeffs_.u = static_cast<float>(2.0 - 2.0 * sigma0_ * dt_);
@@ -129,7 +128,6 @@ void Plate2D::reset() noexcept {
     u_next_.clear();
     lap_.clear();
     lap_prev_.clear();
-    bih_.clear();
     force_.clear();
     for (ActiveStrike& s : strikes_) s = ActiveStrike{};
 }
@@ -346,30 +344,16 @@ void Plate2D::rotate_buffers() noexcept {
 
 void Plate2D::substep() noexcept {
     reflect_ghosts();
+    for (ActiveStrike& s : strikes_) accumulate_strike(s);
 
     const Grid2DView view = u_cur_.view();
     const float inv_h2 = static_cast<float>(1.0 / (h_ * h_));
-    laplacian2d(lap_.data(), u_cur_.data(), view, inv_h2, 0, ny_);
-    if (has_biharmonic_) {
-        const float inv_h4 = static_cast<float>(1.0 / (h_ * h_ * h_ * h_));
-        biharmonic2d(bih_.data(), u_cur_.data(), view, inv_h4, 0, ny_);
-    }
-
-    for (ActiveStrike& s : strikes_) accumulate_strike(s);
-
-    plate_combine(u_next_.data(), u_cur_.data(), u_prev_.data(), lap_.data(),
-                  lap_prev_.data(), bih_.data(), view, coeffs_, 0, ny_);
-
+    const float inv_h4 = static_cast<float>(1.0 / (h_ * h_ * h_ * h_));
     const float dt2 = static_cast<float>(dt_ * dt_);
-    const int nx = nx_;
-    const int ny = ny_;
-    for (int j = 0; j < ny; ++j) {
-        float* un = u_next_.row(j);
-        const float* f = force_.row(j);
-        for (int i = 0; i < nx; ++i) {
-            un[i] += dt2 * f[i];
-        }
-    }
+
+    plate_step2d(u_next_.data(), lap_.data(), u_cur_.data(), u_prev_.data(),
+                 lap_prev_.data(), force_.data(), view, coeffs_, inv_h2, inv_h4, dt2,
+                 has_biharmonic_, 0, ny_);
     force_.clear();
 
     enforce_boundaries();

@@ -47,8 +47,13 @@ int main() {
     resonance::SimdGrid2D lap(nx, ny, pad);
     resonance::SimdGrid2D lap_prev(nx, ny, pad);
     resonance::SimdGrid2D bih(nx, ny, pad);
+    resonance::SimdGrid2D force(nx, ny, pad);
     resonance::SimdGrid2D out_scalar(nx, ny, pad);
     resonance::SimdGrid2D out_simd(nx, ny, pad);
+    resonance::SimdGrid2D un_scalar(nx, ny, pad);
+    resonance::SimdGrid2D un_simd(nx, ny, pad);
+    resonance::SimdGrid2D lap_scalar(nx, ny, pad);
+    resonance::SimdGrid2D lap_simd(nx, ny, pad);
 
     for (int j = -pad; j < ny + pad; ++j) {
         for (int i = -pad; i < nx + pad; ++i) {
@@ -59,6 +64,7 @@ int main() {
             lap.at(i, j) = 0.2f * std::sin(0.21f * x + 0.11f * y);
             lap_prev.at(i, j) = 0.2f * std::cos(0.17f * x - 0.09f * y);
             bih.at(i, j) = 0.05f * std::cos(0.29f * x + 0.19f * y);
+            force.at(i, j) = 0.01f * std::sin(0.37f * x - 0.21f * y);
         }
     }
 
@@ -93,6 +99,31 @@ int main() {
     compare("plate_combine", std::vector<float>(out_scalar.data(),
                                                 out_scalar.data() + out_scalar.elements()),
             std::vector<float>(out_simd.data(), out_simd.data() + out_simd.elements()), 2e-6);
+
+    resonance::plate_step2d_scalar(un_scalar.data(), lap_scalar.data(), u.data(),
+                                   up.data(), lap_prev.data(), force.data(), view, pc,
+                                   inv_h2, inv_h4, 1.0e-6f, true, 0, ny);
+    resonance::plate_step2d_simd(un_simd.data(), lap_simd.data(), u.data(), up.data(),
+                                 lap_prev.data(), force.data(), view, pc, inv_h2, inv_h4,
+                                 1.0e-6f, true, 0, ny);
+    compare("plate_step2d", std::vector<float>(un_scalar.data(),
+                                                un_scalar.data() + un_scalar.elements()),
+            std::vector<float>(un_simd.data(), un_simd.data() + un_simd.elements()), 2e-4);
+    compare("plate_step2d lap", std::vector<float>(lap_scalar.data(),
+                                                    lap_scalar.data() + lap_scalar.elements()),
+            std::vector<float>(lap_simd.data(), lap_simd.data() + lap_simd.elements()), 1e-4);
+
+    resonance::PlateUpdateCoefficients pc0 = pc;
+    pc0.bih = 0.0f;
+    resonance::plate_step2d_scalar(un_scalar.data(), lap_scalar.data(), u.data(),
+                                   up.data(), lap_prev.data(), force.data(), view, pc0,
+                                   inv_h2, inv_h4, 1.0e-6f, false, 0, ny);
+    resonance::plate_step2d_simd(un_simd.data(), lap_simd.data(), u.data(), up.data(),
+                                 lap_prev.data(), force.data(), view, pc0, inv_h2, inv_h4,
+                                 1.0e-6f, false, 0, ny);
+    compare("plate_step2d no-kappa",
+            std::vector<float>(un_scalar.data(), un_scalar.data() + un_scalar.elements()),
+            std::vector<float>(un_simd.data(), un_simd.data() + un_simd.elements()), 2e-6);
 
     // 3D room kernels.
     constexpr int rx = 31;

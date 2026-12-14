@@ -82,6 +82,16 @@ retrigger.  The modulation wheel sets a depth for a 5.2 Hz, ±0.15-semitone
 vibrato.  The LFO is advanced per sample but the voices are retuned every 32
 samples (1.5 kHz control rate), which keeps the cost negligible.
 
+### Fused plate substep
+
+`plate_step2d` computes the 5-point Laplacian, the optional 13-point
+biharmonic, the leapfrog combine and the external force in one pass.  It reads
+`u`, `u_prev`, `lap_prev` and `force`, and writes `u_next` and the new
+Laplacian in a single sweep.  The biharmonic is a compile-time template
+parameter, so a κ=0 membrane skips its extra loads.  Measured on a 59×59 grid:
+0.092 s → 0.050 s for 20,000 steps (1.84×).  The modal and CFL results are
+bit-identical to the three-pass version.
+
 ### Live MIDI input (Windows)
 
 `--midi-input` opens the default WinMM `midiIn` device with a function
@@ -207,9 +217,11 @@ threaded), GCC 16.2, `-O3 -march=native`:
 | room | 32×24×20 | 7-point, every 3 frames |
 | binaural | 1 master + 16 voice panners | delay reads + filters |
 
-The 6.4 s gong demo renders in ≈4.0 s wall time (0.62× real-time CPU) and the
-11 s, 16-voice MIDI demo in ≈7.7 s (0.70×).  The bottleneck is the biharmonic
-stencil; the voice bank costs well under 10 % of the budget.  Ideas for further gains:
+The 6.4 s gong demo renders in ≈4–5 s wall time and the 11 s, 16-voice MIDI
+demo in ≈8 s on this host (load-dependent).  The plate substep is a single
+fused pass: Laplacian + biharmonic + combine + force, 1.84× faster than the
+previous three-pass version on a 59×59 grid.  The voice bank costs well under
+10 % of the budget.  Ideas for further gains:
 
 1. fuse the Laplacian and biharmonic loops to halve memory traffic,
 2. run the soundboard at half rate (its highest meaningful modes are below

@@ -592,7 +592,7 @@ void enable_denormal_flush() noexcept {
 
 std::string build_info() {
     std::ostringstream os;
-    os << "RESONANCE-FDTD 1.3.0";
+    os << "RESONANCE-FDTD 1.4.0";
     os << " | SIMD: " << simd_backend();
 #if defined(__clang__)
     os << " | compiler: clang " << __clang_major__ << "." << __clang_minor__;

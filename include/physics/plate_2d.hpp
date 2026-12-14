@@ -120,7 +120,6 @@ private:
     SimdGrid2D u_next_{};
     SimdGrid2D lap_{};
     SimdGrid2D lap_prev_{};
-    SimdGrid2D bih_{};
     SimdGrid2D force_{};
 
     std::array<ActiveStrike, 16> strikes_{};

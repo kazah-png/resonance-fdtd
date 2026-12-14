@@ -269,8 +269,11 @@ centroid 706 Hz
   0-100 18.6% | 100-300 26.2% | 300-800 36.5% | 800-2000 10.1% | 2-5k 6.9%
 ```
 
-Both demos render faster than real time on one core: 4.0 s for the 6.4 s gong
-scene and 7.7 s for the 11 s polyphonic MIDI (single thread, AVX2+FMA).
+The plate substep is now a single fused AVX2/NEON pass (Laplacian + biharmonic +
+combine + force), **1.84× faster** than the previous three-pass version in a
+controlled 59×59 benchmark.  Both demos render faster than real time on one
+core: ≈4–5 s for the 6.4 s gong scene and ≈8 s for the 11 s polyphonic MIDI
+(single thread, AVX2+FMA; timings vary with host load).
 
 ---
 
