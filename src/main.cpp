@@ -12,6 +12,7 @@
 
 #include "io/audio_engine.hpp"
 #include "io/midi_file.hpp"
+#include "io/midi_input.hpp"
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -38,6 +39,7 @@ void print_help() {
         << "  resonance-fdtd --render <preset> <file.wav>  preset: gong|string|bow|demo\n"
         << "  resonance-fdtd --render-midi <in.mid> <out.wav>  polyphonic SMF render\n"
         << "  resonance-fdtd --realtime                    live audio + keyboard control\n"
+        << "  resonance-fdtd --midi-input                  live MIDI keyboard (Windows)\n"
         << "  resonance-fdtd --info                        build, SIMD and CFL report\n"
         << "  resonance-fdtd --help\n\n"
         << "Realtime keys:  g strike gong   p pluck string   b bow string\n"
@@ -116,7 +118,8 @@ int render_preset(const std::string& preset, const std::string& path) {
 
 int render_midi(const std::string& input, const std::string& output) {
     resonance::MidiFile midi;
-    if (!resonance::load_midi_file(input, midi) || midi.notes.empty()) {
+    if (!resonance::load_midi_file(input, midi) ||
+        (midi.notes.empty() && midi.controls.empty())) {
         std::cerr << "Could not read MIDI notes from " << input << "\n";
         return 2;
     }
@@ -126,7 +129,7 @@ int render_midi(const std::string& input, const std::string& output) {
         return 2;
     }
     std::vector<ScheduledCommand> schedule;
-    schedule.reserve(midi.notes.size());
+    schedule.reserve(midi.notes.size() + midi.controls.size());
     for (const auto& n : midi.notes) {
         Command c;
         c.type = n.on ? Command::Type::NoteOn : Command::Type::NoteOff;
@@ -134,13 +137,30 @@ int render_midi(const std::string& input, const std::string& output) {
         c.b = static_cast<float>(n.velocity) / 127.0f;
         schedule.push_back({n.time, c});
     }
+    for (const auto& cc : midi.controls) {
+        Command c;
+        if (cc.controller == 64) {
+            c.type = cc.value >= 64 ? Command::Type::SustainOn
+                                    : Command::Type::SustainOff;
+        } else if (cc.controller == 120 || cc.controller == 123) {
+            c.type = Command::Type::AllNotesOff;
+        } else {
+            continue;
+        }
+        schedule.push_back({cc.time, c});
+    }
+    std::stable_sort(schedule.begin(), schedule.end(),
+                     [](const ScheduledCommand& a, const ScheduledCommand& b) {
+                         return a.time < b.time;
+                     });
     const double seconds = midi.duration + 3.0;
     if (!engine.render(output, seconds, schedule)) {
         std::cerr << "Render failed\n";
         return 3;
     }
     std::cout << "Wrote " << output << " (" << seconds << " s, " << midi.notes.size()
-              << " MIDI events, peak before norm " << engine.last_render_peak() << ")\n";
+              << " notes + " << midi.controls.size() << " CC, peak before norm "
+              << engine.last_render_peak() << ")\n";
     return 0;
 }
 
@@ -176,7 +196,7 @@ int print_info() {
 }
 
 #if defined(_WIN32)
-int run_realtime(AudioEngine& engine, int sample_rate) {
+int run_realtime(AudioEngine& engine, int sample_rate, bool play_demo = true) {
     constexpr int kFrames = 512;
     constexpr int kBuffers = 4;
 
@@ -207,7 +227,8 @@ int run_realtime(AudioEngine& engine, int sample_rate) {
 
     std::vector<float> left(kFrames, 0.0f);
     std::vector<float> right(kFrames, 0.0f);
-    std::vector<ScheduledCommand> schedule = resonance::demo_schedule();
+    std::vector<ScheduledCommand> schedule;
+    if (play_demo) schedule = resonance::demo_schedule();
     std::size_t event_index = 0;
     std::uint64_t played = 0;
     float azimuth = -14.0f;
@@ -417,6 +438,27 @@ int main(int argc, char** argv) {
 #else
         std::cout << "Real-time output is only wired to WASAPI/waveOut on Windows in "
                      "this build.\nUse --render-demo demo.wav for headless output.\n";
+        return 0;
+#endif
+    }
+    if (mode == "--midi-input") {
+        AudioEngine engine;
+        if (!engine.init(resonance::default_engine_config())) {
+            std::cerr << "Engine init failed\n";
+            return 2;
+        }
+#if defined(_WIN32)
+        resonance::MidiInput input;
+        if (!input.open(engine)) {
+            std::cerr << "No MIDI input device available\n";
+            return 4;
+        }
+        std::cout << "MIDI input: " << input.device_name() << "\n";
+        const int result = run_realtime(engine, 48000, false);
+        input.close();
+        return result;
+#else
+        std::cout << "Live MIDI input is only available on Windows.\n";
         return 0;
 #endif
     }

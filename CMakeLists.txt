@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(resonance_fdtd VERSION 1.1.0 LANGUAGES CXX)
+project(resonance_fdtd VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,10 +26,15 @@ add_library(resonance_core STATIC
     src/binaural.cpp
     src/wav_writer.cpp
     src/midi_file.cpp
+    src/midi_input.cpp
     src/audio_engine.cpp
 )
 
 target_include_directories(resonance_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+
+if(WIN32)
+    target_link_libraries(resonance_core PUBLIC winmm)
+endif()
 
 if(MSVC)
     target_compile_options(resonance_core PRIVATE /W4 /permissive-)

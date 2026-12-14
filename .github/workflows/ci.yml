@@ -15,32 +15,47 @@ jobs:
         include:
           - os: ubuntu-latest
             native: "ON"
+            werror: "ON"
+            arch: ""
+            exe: "./build/resonance-fdtd"
+            python: "python3"
           - os: macos-latest
             native: "OFF"
+            werror: "ON"
+            arch: ""
+            exe: "./build/resonance-fdtd"
+            python: "python3"
+          - os: windows-latest
+            native: "ON"
+            werror: "OFF"
+            arch: "-A x64"
+            exe: "./build/Release/resonance-fdtd.exe"
+            python: "python"
 
     steps:
       - uses: actions/checkout@v4
 
       - name: Configure
         run: >
-          cmake -S . -B build
+          cmake -S . -B build ${{ matrix.arch }}
           -DCMAKE_BUILD_TYPE=Release
           -DRESONANCE_NATIVE=${{ matrix.native }}
-          -DRESONANCE_WERROR=ON
+          -DRESONANCE_WERROR=${{ matrix.werror }}
 
       - name: Build
-        run: cmake --build build --parallel
+        run: cmake --build build --config Release --parallel
 
       - name: Numerical tests
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build -C Release --output-on-failure
 
       - name: Build feature report
-        run: ./build/resonance-fdtd --info
+        run: ${{ matrix.exe }} --info
 
-      - name: Render and verify the demo
+      - name: Render and verify the demos
+        shell: bash
         run: |
           mkdir -p build/audio
-          ./build/resonance-fdtd --render-demo build/audio/demo.wav
-          python3 tools/analyze_wav.py build/audio/demo.wav 2.45
-          ./build/resonance-fdtd --render-midi docs/audio/demo_polyphony.mid build/audio/poly.wav
-          python3 tools/analyze_wav.py build/audio/poly.wav 2.0
+          ${{ matrix.exe }} --render-demo build/audio/demo.wav
+          ${{ matrix.python }} tools/analyze_wav.py build/audio/demo.wav 2.45
+          ${{ matrix.exe }} --render-midi docs/audio/demo_polyphony.mid build/audio/poly.wav
+          ${{ matrix.python }} tools/analyze_wav.py build/audio/poly.wav 2.0

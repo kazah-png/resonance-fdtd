@@ -30,6 +30,8 @@ struct Command {
         NoteOn,
         NoteOff,
         AllNotesOff,
+        SustainOn,
+        SustainOff,
     };
 
     Type type = Type::Reset;
@@ -80,6 +82,8 @@ public:
 
     // Producer side (UI / scheduler thread).  Never blocks, never allocates.
     bool queue(const Command& cmd) noexcept { return queue_.push(cmd); }
+    // Second single-producer queue for the live MIDI input callback thread.
+    bool queue_midi(const Command& cmd) noexcept { return midi_queue_.push(cmd); }
 
     // Audio callback.  No allocation, no locks, no syscalls.
     void process(float* left, float* right, int frames) noexcept;
@@ -114,12 +118,16 @@ private:
     void note_on(int midi_note, float velocity) noexcept;
     void note_off(int midi_note) noexcept;
     void all_notes_off() noexcept;
+    void sustain_on() noexcept;
+    void sustain_off() noexcept;
     void process_voices(float& direct_left, float& direct_right) noexcept;
 
     struct Voice {
         StringNL string{};
         Binaural binaural{};
-        int note = -1;
+        int note = -1;  // transposed note used for pitch/pan
+        int key = -1;   // original MIDI key, for note-off matching
+        bool pending_release = false;
         std::uint64_t age = 0;
         float pan = 0.5f;
     };
@@ -136,6 +144,7 @@ private:
     Room3D room_{};
     Binaural binaural_{};
     SpscRingBuffer<Command, 256> queue_{};
+    SpscRingBuffer<Command, 256> midi_queue_{};
     DcBlocker dc_left_{};
     DcBlocker dc_right_{};
     Biquad gong_hp_{};
@@ -146,6 +155,7 @@ private:
     Biquad room_hp_side_{};
     Biquad room_send_hp_{};
     double azimuth_deg_ = 0.0;
+    bool sustain_ = false;
     double last_peak_ = 0.0;
     bool initialized_ = false;
 };

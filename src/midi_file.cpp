@@ -21,6 +21,12 @@ struct RawNote {
     bool on = false;
 };
 
+struct RawControl {
+    std::uint64_t tick = 0;
+    int controller = 0;
+    int value = 0;
+};
+
 bool read_vlq(const std::vector<std::uint8_t>& data, std::size_t& pos,
               std::size_t end, std::uint32_t& value) {
     value = 0;
@@ -47,7 +53,7 @@ std::uint32_t be32(const std::vector<std::uint8_t>& data, std::size_t pos) {
 
 bool parse_track(const std::vector<std::uint8_t>& data, std::size_t pos,
                  std::size_t end, std::vector<RawNote>& notes,
-                 std::vector<Tempo>& tempos) {
+                 std::vector<RawControl>& controls, std::vector<Tempo>& tempos) {
     std::uint64_t tick = 0;
     std::uint8_t running = 0;
     while (pos < end) {
@@ -100,6 +106,8 @@ bool parse_track(const std::vector<std::uint8_t>& data, std::size_t pos,
                     notes.push_back({tick, d1, d2, true});
                 } else if (hi == 0x80 || hi == 0x90) {
                     notes.push_back({tick, d1, d2, false});
+                } else if (hi == 0xB0) {
+                    controls.push_back({tick, d1, d2});
                 }
             }
         }
@@ -145,6 +153,7 @@ bool load_midi_file(const std::string& path, MidiFile& out) {
 
     std::size_t pos = 8 + header_len;
     std::vector<RawNote> raw;
+    std::vector<RawControl> raw_controls;
     std::vector<Tempo> tempos;
     int parsed_tracks = 0;
     while (pos + 8 <= data.size() && parsed_tracks < tracks) {
@@ -153,7 +162,7 @@ bool load_midi_file(const std::string& path, MidiFile& out) {
         if (body + len > data.size()) return false;
         if (data[pos] == 'M' && data[pos + 1] == 'T' && data[pos + 2] == 'r' &&
             data[pos + 3] == 'k') {
-            if (!parse_track(data, body, body + len, raw, tempos)) return false;
+            if (!parse_track(data, body, body + len, raw, raw_controls, tempos)) return false;
             ++parsed_tracks;
         }
         pos = body + len;
@@ -162,6 +171,20 @@ bool load_midi_file(const std::string& path, MidiFile& out) {
 
     std::sort(tempos.begin(), tempos.end(),
               [](const Tempo& a, const Tempo& b) { return a.tick < b.tick; });
+
+    out.controls.clear();
+    out.controls.reserve(raw_controls.size());
+    for (const RawControl& c : raw_controls) {
+        MidiControlEvent e;
+        e.time = seconds_at(c.tick, out.ticks_per_quarter, tempos);
+        e.controller = c.controller;
+        e.value = c.value;
+        out.controls.push_back(e);
+    }
+    std::sort(out.controls.begin(), out.controls.end(),
+              [](const MidiControlEvent& a, const MidiControlEvent& b) {
+                  return a.time < b.time;
+              });
 
     out.notes.reserve(raw.size());
     for (const RawNote& n : raw) {
@@ -178,7 +201,11 @@ bool load_midi_file(const std::string& path, MidiFile& out) {
                   if (a.time != b.time) return a.time < b.time;
                   return static_cast<int>(a.on) < static_cast<int>(b.on);
               });
-    out.duration = out.notes.empty() ? 0.0 : out.notes.back().time;
+    out.duration = 0.0;
+    if (!out.notes.empty()) out.duration = std::max(out.duration, out.notes.back().time);
+    if (!out.controls.empty()) {
+        out.duration = std::max(out.duration, out.controls.back().time);
+    }
     return true;
 }
 

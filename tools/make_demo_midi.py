@@ -26,8 +26,14 @@ def note_off(tick, note):
     events.append((tick, 1, bytes([0x80, note & 0x7F, 0x40])))
 
 
+def control(tick, controller, value):
+    events.append((tick, 1, bytes([0xB0, controller & 0x7F, value & 0x7F])))
+
+
 for bar, chord in enumerate(PROGRESSION[:BARS]):
     bar_tick = bar * 4 * TPQ
+    control(bar_tick, 64, 127)
+    control(bar_tick + 4 * TPQ - 30, 64, 0)
     bass = chord[0] - 12
     note_on(bar_tick, bass, 82)
     note_off(bar_tick + 4 * TPQ, bass)

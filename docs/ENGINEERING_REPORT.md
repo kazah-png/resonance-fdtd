@@ -1,4 +1,4 @@
-# Engineering report — RESONANCE-FDTD 1.1.0
+# Engineering report — RESONANCE-FDTD 1.2.0
 
 Date: 2026-12-11
 Host: Windows 10.0.26300, Intel Core i5-12400F (6 cores / 12 threads)
@@ -203,7 +203,26 @@ Performance after the real-time retune (gong 49², board 49×37, room decimation
 3): 6.4 s gong demo in 4.0 s (0.62×) and 11 s / 16-voice MIDI in 7.7 s (0.70×).
 The six-test suite passes in 5.9 s.
 
-## 8. Conclusion
+## 8. v1.2 sustain, CC and live MIDI
+
+* CC64 sustain with `pending_release` voices; CC120/123 all-notes-off.
+* Re-striking a pedalled key reuses its voice; out-of-range notes are
+  octave-folded into A1–A5.
+* `--midi-input` opens a WinMM `midiIn` device and feeds a second SPSC queue
+  from the driver callback thread; the audio callback still performs no
+  allocation, locking or syscalls.
+* Windows x64 / MSVC CI job now builds the WinMM paths and runs the full test
+  suite plus both demo renders.
+
+The polyphonic demo now contains 8 pedal events; measured output:
+
+```
+peak 0.900000, RMS -22.51 dBFS, stereo corr 0.886
+centroid 706 Hz
+  0-100 18.6% | 100-300 26.2% | 300-800 36.5% | 800-2000 10.1% | 2-5k 6.9%
+```
+
+## 9. Conclusion
 
 The solver meets the numerical targets (CFL margins, 10^6-sample stability,
 <0.5 % modal error), the real-time constraints (lock-free, allocation-free

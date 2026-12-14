@@ -2,6 +2,27 @@
 
 All notable changes to RESONANCE-FDTD are documented here.
 
+## 1.2.0 — 2026-12-14
+
+### Added
+
+- Sustain pedal (CC64): `SustainOn`/`SustainOff` commands; released voices
+  keep ringing until the pedal goes up, and re-striking a pedalled key reuses
+  its voice.
+- MIDI CC parsing (`CC64`, `CC120`, `CC123`) in the SMF reader and renderer.
+- Live MIDI input on Windows (`--midi-input`) through WinMM `midiIn`; the
+  callback thread feeds a **second SPSC queue**, so the audio callback remains
+  allocation- and lock-free.
+- Octave folding for notes outside A1–A5 instead of hard clamping.
+- Windows x64 / MSVC CI job including the WinMM code paths.
+- Sustain coverage in `test_polyphony` and CC coverage in `test_midi`.
+- Eight pedal events in the polyphonic demo.
+
+### Changed
+
+- Polyphonic demo metrics: RMS −22.51 dBFS, stereo correlation 0.886.
+- Version 1.2.0 in CMake and `build_info`.
+
 ## 1.1.0 — 2026-12-11
 
 ### Added

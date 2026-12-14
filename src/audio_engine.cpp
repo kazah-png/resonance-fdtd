@@ -128,11 +128,14 @@ bool AudioEngine::init(const EngineConfig& cfg) {
                 voice.binaural.configure(cfg_.sample_rate);
                 voice.binaural.set_source(0.0f);
                 voice.note = -1;
+                voice.key = -1;
+                voice.pending_release = false;
                 voice.age = 0;
                 voice.pan = 0.5f;
             }
         }
         voice_counter_ = 0;
+        sustain_ = false;
 
         room_.configure(cfg_.room);
         binaural_.configure(cfg_.sample_rate);
@@ -188,8 +191,11 @@ void AudioEngine::handle(const Command& cmd) noexcept {
                 v.string.reset();
                 v.binaural.reset();
                 v.note = -1;
+                v.key = -1;
+                v.pending_release = false;
                 v.age = 0;
             }
+            sustain_ = false;
             room_.reset();
             binaural_.reset();
             binaural_.set_source(static_cast<float>(azimuth_deg_ * kDegToRad));
@@ -215,13 +221,19 @@ void AudioEngine::handle(const Command& cmd) noexcept {
         case Command::Type::AllNotesOff:
             all_notes_off();
             break;
+        case Command::Type::SustainOn:
+            sustain_on();
+            break;
+        case Command::Type::SustainOff:
+            sustain_off();
+            break;
     }
 }
 
 int AudioEngine::held_notes() const noexcept {
     int count = 0;
     for (const Voice& v : voices_) {
-        if (v.note >= 0) ++count;
+        if (v.note >= 0 && !v.pending_release) ++count;
     }
     return count;
 }
@@ -231,35 +243,52 @@ void AudioEngine::note_on(int midi_note, float velocity) noexcept {
         note_off(midi_note);
         return;
     }
-    const int note = std::clamp(midi_note, 33, 81);
+    const int key = std::clamp(midi_note, 0, 127);
+    int note = key;
+    while (note < 33) note += 12;
+    while (note > 81) note -= 12;
+    if (note < 33 || note > 81) return;
     const double f = 440.0 * std::pow(2.0, (note - 69) / 12.0);
-    const int pool = std::clamp(static_cast<int>(std::floor(std::log2(f / 55.0))), 0,
-                                kPools - 1);
-    const int base = pool * kVoicesPerPool;
 
-    int slot = -1;
-    float quietest = 1.0e9f;
-    for (int v = 0; v < kVoicesPerPool; ++v) {
-        const Voice& voice = voices_[static_cast<std::size_t>(base + v)];
-        if (voice.note >= 0) continue;
-        const float amp = voice.string.max_amplitude();
-        if (amp < quietest) {
-            quietest = amp;
-            slot = v;
+    // Re-striking a key still held by the pedal reuses its voice.
+    Voice* target = nullptr;
+    for (Voice& v : voices_) {
+        if (v.key == key && v.pending_release) {
+            target = &v;
+            break;
         }
     }
-    if (slot < 0) {
-        std::uint64_t oldest = UINT64_MAX;
+    if (target == nullptr) {
+        const int pool = std::clamp(
+            static_cast<int>(std::floor(std::log2(f / 55.0))), 0, kPools - 1);
+        const int base = pool * kVoicesPerPool;
+        int slot = -1;
+        float quietest = 1.0e9f;
         for (int v = 0; v < kVoicesPerPool; ++v) {
             const Voice& voice = voices_[static_cast<std::size_t>(base + v)];
-            if (voice.age < oldest) {
-                oldest = voice.age;
+            if (voice.note >= 0) continue;
+            const float amp = voice.string.max_amplitude();
+            if (amp < quietest) {
+                quietest = amp;
                 slot = v;
             }
         }
+        if (slot < 0) {
+            std::uint64_t oldest = std::numeric_limits<std::uint64_t>::max();
+            for (int v = 0; v < kVoicesPerPool; ++v) {
+                const Voice& voice = voices_[static_cast<std::size_t>(base + v)];
+                if (voice.age < oldest) {
+                    oldest = voice.age;
+                    slot = v;
+                }
+            }
+        }
+        target = &voices_[static_cast<std::size_t>(base + slot)];
     }
 
-    Voice& voice = voices_[static_cast<std::size_t>(base + slot)];
+    Voice& voice = *target;
+    voice.pending_release = false;
+    voice.key = key;
     voice.string.set_damper(1.0f);
     voice.string.reset();
     voice.string.set_fundamental(f);
@@ -274,9 +303,13 @@ void AudioEngine::note_on(int midi_note, float velocity) noexcept {
 
 void AudioEngine::note_off(int midi_note) noexcept {
     for (Voice& v : voices_) {
-        if (v.note == midi_note) {
+        if (v.key != midi_note || v.pending_release) continue;
+        if (sustain_) {
+            v.pending_release = true;
+        } else {
             v.string.set_damper(0.9994f);
             v.note = -1;
+            v.key = -1;
         }
     }
 }
@@ -286,7 +319,23 @@ void AudioEngine::all_notes_off() noexcept {
         if (v.note >= 0) {
             v.string.set_damper(0.9994f);
             v.note = -1;
+            v.key = -1;
+            v.pending_release = false;
         }
+    }
+    sustain_ = false;
+}
+
+void AudioEngine::sustain_on() noexcept { sustain_ = true; }
+
+void AudioEngine::sustain_off() noexcept {
+    sustain_ = false;
+    for (Voice& v : voices_) {
+        if (!v.pending_release) continue;
+        v.string.set_damper(0.9994f);
+        v.note = -1;
+        v.key = -1;
+        v.pending_release = false;
     }
 }
 
@@ -322,6 +371,7 @@ void AudioEngine::process(float* left, float* right, int frames) noexcept {
     Command cmd;
     for (int i = 0; i < frames; ++i) {
         while (queue_.pop(cmd)) handle(cmd);
+        while (midi_queue_.pop(cmd)) handle(cmd);
 
         string_.step();
         const float bridge_v = string_.bridge_velocity();
@@ -492,7 +542,7 @@ void enable_denormal_flush() noexcept {
 
 std::string build_info() {
     std::ostringstream os;
-    os << "RESONANCE-FDTD 1.1.0";
+    os << "RESONANCE-FDTD 1.2.0";
     os << " | SIMD: " << simd_backend();
 #if defined(__clang__)
     os << " | compiler: clang " << __clang_major__ << "." << __clang_minor__;

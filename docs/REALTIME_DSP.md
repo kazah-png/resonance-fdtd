@@ -11,13 +11,14 @@ places where that contract could be broken.
 ```
 UI / scheduler thread                 audio thread
 ----------------------                ------------
-Command (trivially copyable)  --->    SpscRingBuffer<Command, 256>
-                                      pops all pending commands once per frame
-                                      string -> soundboard -> room -> binaural
+Command (trivially copyable)  --->    SpscRingBuffer<Command, 256> (UI)
+Command (MIDI callback)       --->    SpscRingBuffer<Command, 256> (MIDI)
+                                      pops both queues once per frame
+                                      strings -> soundboard -> room -> binaural
                                       writes left[] / right[] in place
 ```
 
-Only one producer and one consumer are allowed.  In `--realtime` mode the
+Each queue has exactly one producer and one consumer.  In `--realtime` mode the
 Windows message loop (keyboard) is the producer and the waveOut fill loop is the
 consumer.  In `--render-demo` the scheduler runs in the same thread as the
 engine, but still goes through the same queue, so the real-time path is
@@ -50,6 +51,7 @@ numbers and checksum payloads, and verifies overflow/underflow semantics.
 | `Azimuth` | degrees |
 | `Reset` | — |
 | `SetMasterGain` | gain |
+| `SustainOn` / `SustainOff` | — |
 
 Commands are applied at the start of a frame (or at a 64-frame block boundary
 during offline rendering), which is sample-accurate enough for percussion
@@ -63,6 +65,21 @@ state and plucks it.  No allocation or growth occurs.  `NoteOff` sets a damper
 coefficient that is applied as a velocity loss per step; the released voice
 keeps running until it is stolen, and its bridge velocity continues to excite
 the shared soundboard.  `AllNotesOff` damps every held note.
+
+With the sustain pedal down, `NoteOff` only marks the voice `pending_release`;
+the string keeps ringing until `SustainOff`, which applies the damper to every
+pending voice.  Re-striking a pedalled key reuses that voice instead of
+allocating a duplicate.  Notes outside the A1–A5 range are octave-folded, so
+arbitrary MIDI files keep their pitch class.
+
+### Live MIDI input (Windows)
+
+`--midi-input` opens the default WinMM `midiIn` device with a function
+callback.  The callback runs on a system thread and only calls
+`AudioEngine::queue_midi`, i.e. a wait-free push into the second SPSC queue.
+Note on/off, CC64 (sustain), CC120 and CC123 are translated; pitch bend and
+other controllers are ignored.  No allocation, mutex or file I/O occurs on the
+MIDI callback thread.
 
 ---
 

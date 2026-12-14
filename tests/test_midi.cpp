@@ -35,8 +35,10 @@ int main() {
     // Format 0, one track, 480 ticks/quarter, 500 ms per quarter.
     std::vector<std::uint8_t> track = {
         0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20,  // tempo 500000 us
+        0x00, 0xB0, 0x40, 0x7F,                    // sustain on
         0x00, 0x90, 0x3C, 0x64,                    // note on 60
         0x83, 0x60, 0x80, 0x3C, 0x40,              // +480: note off 60
+        0x00, 0xB0, 0x40, 0x00,                    // sustain off
         0x83, 0x60, 0x90, 0x40, 0x5A,              // +480: note on 64
         0x83, 0x60, 0x80, 0x40, 0x40,              // +480: note off 64
         0x00, 0xFF, 0x2F, 0x00                     // end of track
@@ -66,12 +68,22 @@ int main() {
 
     MidiFile midi;
     require(load_midi_file(path.string(), midi), "parser rejected a valid SMF");
-    std::printf("[midi] format=%d tpq=%d events=%zu duration=%.3f s\n", midi.format,
-                midi.ticks_per_quarter, midi.notes.size(), midi.duration);
+    std::printf("[midi] format=%d tpq=%d events=%zu cc=%zu duration=%.3f s\n", midi.format,
+                midi.ticks_per_quarter, midi.notes.size(), midi.controls.size(),
+                midi.duration);
     require(midi.format == 0, "format");
     require(midi.ticks_per_quarter == 480, "ticks per quarter");
     require(midi.notes.size() == 4, "note event count");
+    require(midi.controls.size() == 2, "controller event count");
     require(std::abs(midi.duration - 1.5) < 1.0e-6, "duration");
+    if (midi.controls.size() == 2) {
+        require(midi.controls[0].controller == 64 && midi.controls[0].value == 127,
+                "sustain on event");
+        require(midi.controls[1].controller == 64 && midi.controls[1].value == 0,
+                "sustain off event");
+        require(std::abs(midi.controls[0].time) < 1.0e-6, "sustain on time");
+        require(std::abs(midi.controls[1].time - 0.5) < 1.0e-6, "sustain off time");
+    }
 
     const double expected_times[4] = {0.0, 0.5, 1.0, 1.5};
     const int expected_notes[4] = {60, 60, 64, 64};

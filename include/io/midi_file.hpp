@@ -15,11 +15,18 @@ struct MidiNoteEvent {
     bool on = false;
 };
 
+struct MidiControlEvent {
+    double time = 0.0;
+    int controller = 0;
+    int value = 0;
+};
+
 struct MidiFile {
     int format = 0;
     int ticks_per_quarter = 480;
     double duration = 0.0;
     std::vector<MidiNoteEvent> notes;
+    std::vector<MidiControlEvent> controls;
 };
 
 // Returns false on malformed files or unsupported SMPTE time division.
