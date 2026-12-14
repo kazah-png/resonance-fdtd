@@ -30,6 +30,11 @@ def control(tick, controller, value):
     events.append((tick, 1, bytes([0xB0, controller & 0x7F, value & 0x7F])))
 
 
+def pitch_bend(tick, semitones):
+    value = max(0, min(16383, int(8192 + semitones / 2.0 * 8192)))
+    events.append((tick, 1, bytes([0xE0, value & 0x7F, (value >> 7) & 0x7F])))
+
+
 for bar, chord in enumerate(PROGRESSION[:BARS]):
     bar_tick = bar * 4 * TPQ
     control(bar_tick, 64, 127)
@@ -55,6 +60,11 @@ for bar, chord in enumerate(PROGRESSION[:BARS]):
     high = chord[2] + 12
     note_on(bar_tick + 7 * TPQ // 2, high, 64)
     note_off(bar_tick + 4 * TPQ, high)
+
+    if bar == 3:
+        pitch_bend(bar_tick, 0.0)
+        pitch_bend(bar_tick + TPQ, 2.0)
+        pitch_bend(bar_tick + 2 * TPQ, 0.0)
 
 end_tick = BARS * 4 * TPQ + TPQ
 events.append((end_tick, 3, bytes([0xFF, 0x2F, 0x00])))

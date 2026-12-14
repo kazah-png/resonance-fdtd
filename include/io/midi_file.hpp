@@ -21,12 +21,18 @@ struct MidiControlEvent {
     int value = 0;
 };
 
+struct MidiPitchEvent {
+    double time = 0.0;
+    double semitones = 0.0;  // -2..+2 by default
+};
+
 struct MidiFile {
     int format = 0;
     int ticks_per_quarter = 480;
     double duration = 0.0;
     std::vector<MidiNoteEvent> notes;
     std::vector<MidiControlEvent> controls;
+    std::vector<MidiPitchEvent> pitch_bends;
 };
 
 // Returns false on malformed files or unsupported SMPTE time division.

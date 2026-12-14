@@ -27,6 +27,11 @@ struct RawControl {
     int value = 0;
 };
 
+struct RawPitch {
+    std::uint64_t tick = 0;
+    double semitones = 0.0;
+};
+
 bool read_vlq(const std::vector<std::uint8_t>& data, std::size_t& pos,
               std::size_t end, std::uint32_t& value) {
     value = 0;
@@ -53,7 +58,8 @@ std::uint32_t be32(const std::vector<std::uint8_t>& data, std::size_t pos) {
 
 bool parse_track(const std::vector<std::uint8_t>& data, std::size_t pos,
                  std::size_t end, std::vector<RawNote>& notes,
-                 std::vector<RawControl>& controls, std::vector<Tempo>& tempos) {
+                 std::vector<RawControl>& controls, std::vector<RawPitch>& pitches,
+                 std::vector<Tempo>& tempos) {
     std::uint64_t tick = 0;
     std::uint8_t running = 0;
     while (pos < end) {
@@ -108,6 +114,9 @@ bool parse_track(const std::vector<std::uint8_t>& data, std::size_t pos,
                     notes.push_back({tick, d1, d2, false});
                 } else if (hi == 0xB0) {
                     controls.push_back({tick, d1, d2});
+                } else if (hi == 0xE0) {
+                    const int value = (d2 << 7) | d1;
+                    pitches.push_back({tick, (value - 8192) / 8192.0 * 2.0});
                 }
             }
         }
@@ -154,6 +163,7 @@ bool load_midi_file(const std::string& path, MidiFile& out) {
     std::size_t pos = 8 + header_len;
     std::vector<RawNote> raw;
     std::vector<RawControl> raw_controls;
+    std::vector<RawPitch> raw_pitches;
     std::vector<Tempo> tempos;
     int parsed_tracks = 0;
     while (pos + 8 <= data.size() && parsed_tracks < tracks) {
@@ -162,7 +172,10 @@ bool load_midi_file(const std::string& path, MidiFile& out) {
         if (body + len > data.size()) return false;
         if (data[pos] == 'M' && data[pos + 1] == 'T' && data[pos + 2] == 'r' &&
             data[pos + 3] == 'k') {
-            if (!parse_track(data, body, body + len, raw, raw_controls, tempos)) return false;
+            if (!parse_track(data, body, body + len, raw, raw_controls, raw_pitches,
+                             tempos)) {
+                return false;
+            }
             ++parsed_tracks;
         }
         pos = body + len;
@@ -186,6 +199,19 @@ bool load_midi_file(const std::string& path, MidiFile& out) {
                   return a.time < b.time;
               });
 
+    out.pitch_bends.clear();
+    out.pitch_bends.reserve(raw_pitches.size());
+    for (const RawPitch& p : raw_pitches) {
+        MidiPitchEvent e;
+        e.time = seconds_at(p.tick, out.ticks_per_quarter, tempos);
+        e.semitones = p.semitones;
+        out.pitch_bends.push_back(e);
+    }
+    std::sort(out.pitch_bends.begin(), out.pitch_bends.end(),
+              [](const MidiPitchEvent& a, const MidiPitchEvent& b) {
+                  return a.time < b.time;
+              });
+
     out.notes.reserve(raw.size());
     for (const RawNote& n : raw) {
         MidiNoteEvent e;
@@ -205,6 +231,9 @@ bool load_midi_file(const std::string& path, MidiFile& out) {
     if (!out.notes.empty()) out.duration = std::max(out.duration, out.notes.back().time);
     if (!out.controls.empty()) {
         out.duration = std::max(out.duration, out.controls.back().time);
+    }
+    if (!out.pitch_bends.empty()) {
+        out.duration = std::max(out.duration, out.pitch_bends.back().time);
     }
     return true;
 }

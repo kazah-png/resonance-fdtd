@@ -136,6 +136,11 @@ bool AudioEngine::init(const EngineConfig& cfg) {
         }
         voice_counter_ = 0;
         sustain_ = false;
+        lead_hz_ = cfg_.string.fundamental;
+        bend_semitones_ = 0.0f;
+        mod_depth_ = 0.0f;
+        mod_phase_ = 0.0;
+        mod_divider_ = 0;
 
         room_.configure(cfg_.room);
         binaural_.configure(cfg_.sample_rate);
@@ -177,7 +182,9 @@ void AudioEngine::handle(const Command& cmd) noexcept {
                         cmd.d > 0.0f ? cmd.d : 600.0f);
             break;
         case Command::Type::Retune:
-            string_.set_fundamental(cmd.a);
+            lead_hz_ = cmd.a;
+            string_.set_fundamental(lead_hz_ *
+                                    std::pow(2.0, bend_semitones_ / 12.0));
             break;
         case Command::Type::Azimuth:
             azimuth_deg_ = cmd.a;
@@ -196,6 +203,12 @@ void AudioEngine::handle(const Command& cmd) noexcept {
                 v.age = 0;
             }
             sustain_ = false;
+            bend_semitones_ = 0.0f;
+            mod_depth_ = 0.0f;
+            mod_phase_ = 0.0;
+            mod_divider_ = 0;
+            lead_hz_ = cfg_.string.fundamental;
+            string_.set_fundamental(lead_hz_);
             room_.reset();
             binaural_.reset();
             binaural_.set_source(static_cast<float>(azimuth_deg_ * kDegToRad));
@@ -226,6 +239,12 @@ void AudioEngine::handle(const Command& cmd) noexcept {
             break;
         case Command::Type::SustainOff:
             sustain_off();
+            break;
+        case Command::Type::PitchBend:
+            set_pitch_bend(cmd.a);
+            break;
+        case Command::Type::Modulation:
+            set_modulation(cmd.a);
             break;
     }
 }
@@ -291,7 +310,8 @@ void AudioEngine::note_on(int midi_note, float velocity) noexcept {
     voice.key = key;
     voice.string.set_damper(1.0f);
     voice.string.reset();
-    voice.string.set_fundamental(f);
+    voice.base_hz = f;
+    voice.string.set_fundamental(f * std::pow(2.0, bend_semitones_ / 12.0));
     const float pos = 0.14f + 0.04f * static_cast<float>(note % 5) / 4.0f;
     const float amp = 0.0008f + 0.0030f * std::clamp(velocity, 0.0f, 1.0f);
     voice.string.pluck(pos, amp);
@@ -339,6 +359,27 @@ void AudioEngine::sustain_off() noexcept {
     }
 }
 
+void AudioEngine::set_pitch_bend(float semitones) noexcept {
+    bend_semitones_ = std::clamp(semitones, -2.0f, 2.0f);
+    apply_expression();
+}
+
+void AudioEngine::set_modulation(float depth) noexcept {
+    mod_depth_ = std::clamp(depth, 0.0f, 1.0f);
+    if (mod_depth_ == 0.0f) apply_expression();
+}
+
+void AudioEngine::apply_expression() noexcept {
+    const double lfo = static_cast<double>(mod_depth_) * 0.15 * std::sin(mod_phase_);
+    const double ratio = std::pow(2.0, (bend_semitones_ + lfo) / 12.0);
+    for (Voice& v : voices_) {
+        if (v.note >= 0 && v.base_hz > 0.0) {
+            v.string.set_fundamental(v.base_hz * ratio);
+        }
+    }
+    if (lead_hz_ > 0.0) string_.set_fundamental(lead_hz_ * ratio);
+}
+
 void AudioEngine::process_voices(float& direct_left, float& direct_right) noexcept {
     direct_left = 0.0f;
     direct_right = 0.0f;
@@ -372,6 +413,15 @@ void AudioEngine::process(float* left, float* right, int frames) noexcept {
     for (int i = 0; i < frames; ++i) {
         while (queue_.pop(cmd)) handle(cmd);
         while (midi_queue_.pop(cmd)) handle(cmd);
+
+        if (mod_depth_ > 0.0f) {
+            mod_phase_ += 6.283185307179586 * 5.2 / cfg_.sample_rate;
+            if (mod_phase_ > 6.283185307179586) mod_phase_ -= 6.283185307179586;
+            if (++mod_divider_ >= 32) {
+                mod_divider_ = 0;
+                apply_expression();
+            }
+        }
 
         string_.step();
         const float bridge_v = string_.bridge_velocity();
@@ -542,7 +592,7 @@ void enable_denormal_flush() noexcept {
 
 std::string build_info() {
     std::ostringstream os;
-    os << "RESONANCE-FDTD 1.2.0";
+    os << "RESONANCE-FDTD 1.3.0";
     os << " | SIMD: " << simd_backend();
 #if defined(__clang__)
     os << " | compiler: clang " << __clang_major__ << "." << __clang_minor__;

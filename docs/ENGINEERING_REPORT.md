@@ -1,4 +1,4 @@
-# Engineering report — RESONANCE-FDTD 1.2.0
+# Engineering report — RESONANCE-FDTD 1.3.0
 
 Date: 2026-12-11
 Host: Windows 10.0.26300, Intel Core i5-12400F (6 cores / 12 threads)
@@ -222,7 +222,16 @@ centroid 706 Hz
   0-100 18.6% | 100-300 26.2% | 300-800 36.5% | 800-2000 10.1% | 2-5k 6.9%
 ```
 
-## 9. Conclusion
+## 9. v1.3 pitch bend and modulation
+
+* Pitch bend ±2 semitones retunes every held voice by changing `c0` in place.
+* CC1 modulation drives a 5.2 Hz, 0.15-semitone vibrato at a 1.5 kHz control
+  rate.
+* SMF pitch-bend parsing and WinMM pitch-bend/CC1 handling; the demo adds three
+  bend events in the last bar.
+* Measured demo: RMS −22.50 dBFS, stereo correlation 0.886, centroid 706 Hz.
+
+## 10. Conclusion
 
 The solver meets the numerical targets (CFL margins, 10^6-sample stability,
 <0.5 % modal error), the real-time constraints (lock-free, allocation-free

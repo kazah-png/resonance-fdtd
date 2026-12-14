@@ -36,6 +36,7 @@ int main() {
     std::vector<std::uint8_t> track = {
         0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20,  // tempo 500000 us
         0x00, 0xB0, 0x40, 0x7F,                    // sustain on
+        0x00, 0xE0, 0x00, 0x60,                    // pitch bend +1 st
         0x00, 0x90, 0x3C, 0x64,                    // note on 60
         0x83, 0x60, 0x80, 0x3C, 0x40,              // +480: note off 60
         0x00, 0xB0, 0x40, 0x00,                    // sustain off
@@ -68,14 +69,20 @@ int main() {
 
     MidiFile midi;
     require(load_midi_file(path.string(), midi), "parser rejected a valid SMF");
-    std::printf("[midi] format=%d tpq=%d events=%zu cc=%zu duration=%.3f s\n", midi.format,
-                midi.ticks_per_quarter, midi.notes.size(), midi.controls.size(),
-                midi.duration);
+    std::printf("[midi] format=%d tpq=%d events=%zu cc=%zu pb=%zu duration=%.3f s\n",
+                midi.format, midi.ticks_per_quarter, midi.notes.size(),
+                midi.controls.size(), midi.pitch_bends.size(), midi.duration);
     require(midi.format == 0, "format");
     require(midi.ticks_per_quarter == 480, "ticks per quarter");
     require(midi.notes.size() == 4, "note event count");
     require(midi.controls.size() == 2, "controller event count");
+    require(midi.pitch_bends.size() == 1, "pitch bend count");
     require(std::abs(midi.duration - 1.5) < 1.0e-6, "duration");
+    if (midi.pitch_bends.size() == 1) {
+        require(std::abs(midi.pitch_bends[0].time) < 1.0e-6, "pitch bend time");
+        require(std::abs(midi.pitch_bends[0].semitones - 1.0) < 1.0e-6,
+                "pitch bend value");
+    }
     if (midi.controls.size() == 2) {
         require(midi.controls[0].controller == 64 && midi.controls[0].value == 127,
                 "sustain on event");

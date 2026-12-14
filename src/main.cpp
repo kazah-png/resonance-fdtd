@@ -129,7 +129,8 @@ int render_midi(const std::string& input, const std::string& output) {
         return 2;
     }
     std::vector<ScheduledCommand> schedule;
-    schedule.reserve(midi.notes.size() + midi.controls.size());
+    schedule.reserve(midi.notes.size() + midi.controls.size() +
+                     midi.pitch_bends.size());
     for (const auto& n : midi.notes) {
         Command c;
         c.type = n.on ? Command::Type::NoteOn : Command::Type::NoteOff;
@@ -149,6 +150,12 @@ int render_midi(const std::string& input, const std::string& output) {
         }
         schedule.push_back({cc.time, c});
     }
+    for (const auto& pb : midi.pitch_bends) {
+        Command c;
+        c.type = Command::Type::PitchBend;
+        c.a = static_cast<float>(pb.semitones);
+        schedule.push_back({pb.time, c});
+    }
     std::stable_sort(schedule.begin(), schedule.end(),
                      [](const ScheduledCommand& a, const ScheduledCommand& b) {
                          return a.time < b.time;
@@ -159,7 +166,8 @@ int render_midi(const std::string& input, const std::string& output) {
         return 3;
     }
     std::cout << "Wrote " << output << " (" << seconds << " s, " << midi.notes.size()
-              << " notes + " << midi.controls.size() << " CC, peak before norm "
+              << " notes + " << midi.controls.size() << " CC + "
+              << midi.pitch_bends.size() << " bend, peak before norm "
               << engine.last_render_peak() << ")\n";
     return 0;
 }

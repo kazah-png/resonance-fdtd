@@ -32,6 +32,8 @@ struct Command {
         AllNotesOff,
         SustainOn,
         SustainOff,
+        PitchBend,
+        Modulation,
     };
 
     Type type = Type::Reset;
@@ -120,6 +122,9 @@ private:
     void all_notes_off() noexcept;
     void sustain_on() noexcept;
     void sustain_off() noexcept;
+    void set_pitch_bend(float semitones) noexcept;
+    void set_modulation(float depth) noexcept;
+    void apply_expression() noexcept;
     void process_voices(float& direct_left, float& direct_right) noexcept;
 
     struct Voice {
@@ -127,6 +132,7 @@ private:
         Binaural binaural{};
         int note = -1;  // transposed note used for pitch/pan
         int key = -1;   // original MIDI key, for note-off matching
+        double base_hz = 0.0;
         bool pending_release = false;
         std::uint64_t age = 0;
         float pan = 0.5f;
@@ -155,6 +161,11 @@ private:
     Biquad room_hp_side_{};
     Biquad room_send_hp_{};
     double azimuth_deg_ = 0.0;
+    double lead_hz_ = 110.0;
+    float bend_semitones_ = 0.0f;
+    float mod_depth_ = 0.0f;
+    double mod_phase_ = 0.0;
+    int mod_divider_ = 0;
     bool sustain_ = false;
     double last_peak_ = 0.0;
     bool initialized_ = false;

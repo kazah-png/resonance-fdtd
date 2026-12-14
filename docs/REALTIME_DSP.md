@@ -52,6 +52,8 @@ numbers and checksum payloads, and verifies overflow/underflow semantics.
 | `Reset` | — |
 | `SetMasterGain` | gain |
 | `SustainOn` / `SustainOff` | — |
+| `PitchBend` | semitones (−2..+2) |
+| `Modulation` | depth 0..1 |
 
 Commands are applied at the start of a frame (or at a 64-frame block boundary
 during offline rendering), which is sample-accurate enough for percussion
@@ -72,13 +74,21 @@ pending voice.  Re-striking a pedalled key reuses that voice instead of
 allocating a duplicate.  Notes outside the A1–A5 range are octave-folded, so
 arbitrary MIDI files keep their pitch class.
 
+### Expression: pitch bend and modulation
+
+Pitch bend shifts every held voice (and the lead string) by retuning `c0` in
+place, so the string state is preserved and the pitch glides without a
+retrigger.  The modulation wheel sets a depth for a 5.2 Hz, ±0.15-semitone
+vibrato.  The LFO is advanced per sample but the voices are retuned every 32
+samples (1.5 kHz control rate), which keeps the cost negligible.
+
 ### Live MIDI input (Windows)
 
 `--midi-input` opens the default WinMM `midiIn` device with a function
 callback.  The callback runs on a system thread and only calls
 `AudioEngine::queue_midi`, i.e. a wait-free push into the second SPSC queue.
-Note on/off, CC64 (sustain), CC120 and CC123 are translated; pitch bend and
-other controllers are ignored.  No allocation, mutex or file I/O occurs on the
+Note on/off, CC64 (sustain), CC1 (modulation), CC120/123 and pitch bend are
+translated; aftertouch and other controllers are ignored.  No allocation, mutex or file I/O occurs on the
 MIDI callback thread.
 
 ---

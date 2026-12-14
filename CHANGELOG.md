@@ -2,6 +2,25 @@
 
 All notable changes to RESONANCE-FDTD are documented here.
 
+## 1.3.0 — 2026-12-14
+
+### Added
+
+- Pitch bend (±2 semitones) for all held voices and the lead string, applied by
+  retuning `c0` in place.
+- Modulation wheel (CC1) mapped to a 5.2 Hz, 0.15-semitone vibrato at a
+  1.5 kHz control rate.
+- Pitch-bend parsing in the SMF reader, scheduling in `--render-midi`, and
+  handling in the live WinMM input.
+- A pitch-bend gesture in the last bar of the polyphonic demo.
+- Pitch-bend / modulation coverage in `test_polyphony`; pitch-bend parsing in
+  `test_midi`.
+
+### Changed
+
+- Demo metrics: RMS −22.50 dBFS, stereo correlation 0.886.
+- Version 1.3.0 in CMake and `build_info`.
+
 ## 1.2.0 — 2026-12-14
 
 ### Added

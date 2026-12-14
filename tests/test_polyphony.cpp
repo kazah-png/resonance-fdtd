@@ -135,6 +135,24 @@ int main() {
     (void)render_rms(engine, 4096);
     require(engine.held_notes() == 1, "queue_midi note was not applied");
 
+    // Pitch bend ±2 st and modulation-wheel vibrato.
+    c.type = Command::Type::PitchBend;
+    c.a = 2.0f;
+    engine.queue(c);
+    c.type = Command::Type::Modulation;
+    c.a = 0.7f;
+    engine.queue(c);
+    const float bend_peak = render_peak(engine, 24000);
+    require(std::isfinite(bend_peak) && bend_peak < 1.0f,
+            "pitch bend/modulation produced an invalid signal");
+    c.type = Command::Type::PitchBend;
+    c.a = 0.0f;
+    engine.queue(c);
+    c.type = Command::Type::Modulation;
+    c.a = 0.0f;
+    engine.queue(c);
+    (void)render_rms(engine, 1024);
+
     if (failures == 0) {
         std::printf("[poly] OK - allocation, stealing, sustain, damper and output valid\n");
     }

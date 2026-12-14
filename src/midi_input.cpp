@@ -52,11 +52,22 @@ struct MidiInput::Impl {
                 cmd.type = data2 >= 64 ? Command::Type::SustainOn
                                        : Command::Type::SustainOff;
                 self->engine->queue_midi(cmd);
+            } else if (data1 == 1) {
+                Command cmd;
+                cmd.type = Command::Type::Modulation;
+                cmd.a = static_cast<float>(data2) / 127.0f;
+                self->engine->queue_midi(cmd);
             } else if (data1 == 120 || data1 == 123) {
                 Command cmd;
                 cmd.type = Command::Type::AllNotesOff;
                 self->engine->queue_midi(cmd);
             }
+        } else if (type == 0xE0) {
+            const int value = (data2 << 7) | data1;
+            Command cmd;
+            cmd.type = Command::Type::PitchBend;
+            cmd.a = static_cast<float>((value - 8192) / 8192.0 * 2.0);
+            self->engine->queue_midi(cmd);
         }
     }
 };
