@@ -124,6 +124,17 @@ int main() {
     require(std::isfinite(extreme_peak), "extreme note produced NaN/Inf");
     require(extreme_peak < 1.0f, "extreme note clipped");
 
+    // The MIDI callback uses the second SPSC queue; exercise that path.
+    c.type = Command::Type::AllNotesOff;
+    engine.queue(c);
+    (void)render_rms(engine, 1024);
+    c.type = Command::Type::NoteOn;
+    c.a = 60.0f;
+    c.b = 0.8f;
+    engine.queue_midi(c);
+    (void)render_rms(engine, 4096);
+    require(engine.held_notes() == 1, "queue_midi note was not applied");
+
     if (failures == 0) {
         std::printf("[poly] OK - allocation, stealing, sustain, damper and output valid\n");
     }
