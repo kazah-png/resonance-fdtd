@@ -41,6 +41,7 @@ jobs:
           -DCMAKE_BUILD_TYPE=Release
           -DRESONANCE_NATIVE=${{ matrix.native }}
           -DRESONANCE_WERROR=${{ matrix.werror }}
+          -DRESONANCE_TOOLS=ON
 
       - name: Build
         run: cmake --build build --config Release --parallel
@@ -50,6 +51,10 @@ jobs:
 
       - name: Build feature report
         run: ${{ matrix.exe }} --info
+
+      - name: Dump visualisation frames
+        if: runner.os == 'Linux'
+        run: ./build/dump_plate_frames build/visuals
 
       - name: Render and verify the demos
         shell: bash

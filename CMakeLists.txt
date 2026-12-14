@@ -11,6 +11,7 @@ endif()
 
 option(RESONANCE_NATIVE "Compile with -march=native" ON)
 option(RESONANCE_WERROR "Treat warnings as errors" OFF)
+option(RESONANCE_TOOLS "Build documentation/visualisation tools" OFF)
 
 if(MINGW)
     # Statically link the GCC runtime so the shipped binaries run without the
@@ -56,6 +57,17 @@ endif()
 
 add_executable(resonance-fdtd src/main.cpp)
 target_link_libraries(resonance-fdtd PRIVATE resonance_core)
+
+if(RESONANCE_TOOLS)
+    add_executable(dump_plate_frames tools/dump_plate_frames.cpp)
+    target_link_libraries(dump_plate_frames PRIVATE resonance_core)
+    if(NOT MSVC)
+        target_compile_options(dump_plate_frames PRIVATE -Wall -Wextra -Wpedantic)
+        if(RESONANCE_NATIVE)
+            target_compile_options(dump_plate_frames PRIVATE -march=native)
+        endif()
+    endif()
+endif()
 if(WIN32)
     target_link_libraries(resonance-fdtd PRIVATE winmm)
 endif()

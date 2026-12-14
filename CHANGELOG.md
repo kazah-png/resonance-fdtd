@@ -35,7 +35,7 @@ All notable changes to RESONANCE-FDTD are documented here.
 - Octave folding for notes outside A1–A5 instead of hard clamping.
 - Windows x64 / MSVC CI job including the WinMM code paths.
 - Sustain coverage in `test_polyphony` and CC coverage in `test_midi`.
-- Eight pedal events in the polyphonic demo.
+- Eight pedal CC events in the polyphonic demo.
 
 ### Changed
 

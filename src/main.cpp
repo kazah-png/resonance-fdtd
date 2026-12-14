@@ -166,7 +166,7 @@ int render_midi(const std::string& input, const std::string& output) {
         return 3;
     }
     std::cout << "Wrote " << output << " (" << seconds << " s, " << midi.notes.size()
-              << " notes + " << midi.controls.size() << " CC + "
+              << " note events + " << midi.controls.size() << " CC + "
               << midi.pitch_bends.size() << " bend, peak before norm "
               << engine.last_render_peak() << ")\n";
     return 0;

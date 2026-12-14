@@ -191,7 +191,7 @@ The same commands run in `.github/workflows/ci.yml` on Ubuntu (AVX2) and macOS
 * Standard MIDI File reader (format 0/1, tempo map, running status) and
   `--render-midi`.
 
-Measured polyphonic demo (`docs/audio/demo_polyphony.wav`, 11 s, 92 events):
+Measured polyphonic demo (`docs/audio/demo_polyphony.wav`, 11 s, 92 note events / 46 notes):
 
 ```
 peak 0.900000, RMS -23.21 dBFS, DC -1.0e-05, stereo corr 0.879
@@ -214,7 +214,7 @@ The six-test suite passes in 5.9 s.
 * Windows x64 / MSVC CI job now builds the WinMM paths and runs the full test
   suite plus both demo renders.
 
-The polyphonic demo now contains 8 pedal events; measured output:
+The polyphonic demo now contains 8 pedal CC events (4 intervals); measured output:
 
 ```
 peak 0.900000, RMS -22.51 dBFS, stereo corr 0.886

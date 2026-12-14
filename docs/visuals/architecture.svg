@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" role="img" aria-label="RESONANCE-FDTD architecture">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0a1420"/><stop offset="1" stop-color="#05080c"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#2dd4ee"/>
+    </marker>
+    <style>
+      .box { fill: #0d1722; stroke: #1c3a46; stroke-width: 1.4; rx: 12; }
+      .hot { fill: #10202a; stroke: #2dd4ee; stroke-width: 1.6; rx: 12; }
+      .warm { fill: #1c1508; stroke: #f59e0b; stroke-width: 1.4; rx: 12; }
+      .t { font-family: 'DejaVu Sans', 'Segoe UI', sans-serif; fill: #dcecf5; font-size: 17px; }
+      .s { font-family: 'DejaVu Sans', 'Segoe UI', sans-serif; fill: #7d96a5; font-size: 13px; }
+      .c { font-family: 'DejaVu Sans', 'Segoe UI', sans-serif; fill: #2dd4ee; font-size: 14px; font-weight: 600; }
+      .a { font-family: 'DejaVu Sans', 'Segoe UI', sans-serif; fill: #f59e0b; font-size: 14px; font-weight: 600; }
+      .edge { stroke: #2dd4ee; stroke-width: 1.6; fill: none; marker-end: url(#arrow); opacity: .85; }
+      .edge2 { stroke: #f59e0b; stroke-width: 1.6; fill: none; marker-end: url(#arrow); opacity: .85; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="620" fill="url(#bg)"/>
+  <text x="40" y="42" class="t" font-size="24" font-weight="700">RESONANCE-FDTD — architecture</text>
+  <text x="40" y="66" class="s">two wait-free SPSC queues · lock-free audio callback · AVX2 / NEON kernels</text>
+
+  <rect x="36" y="106" width="220" height="64" class="box" rx="12"/>
+  <text x="54" y="134" class="t">CLI · keyboard</text>
+  <text x="54" y="156" class="s">strike · pluck · notes</text>
+
+  <rect x="36" y="196" width="220" height="64" class="box" rx="12"/>
+  <text x="54" y="224" class="t">SMF reader</text>
+  <text x="54" y="246" class="s">tempo · CC · bend</text>
+
+  <rect x="36" y="286" width="220" height="64" class="box" rx="12"/>
+  <text x="54" y="314" class="t">WinMM MIDI in</text>
+  <text x="54" y="336" class="s">live keyboard</text>
+
+  <rect x="316" y="106" width="196" height="64" class="hot" rx="12"/>
+  <text x="334" y="134" class="c">SPSC queue</text>
+  <text x="334" y="156" class="s">UI / scheduler</text>
+
+  <rect x="316" y="286" width="196" height="64" class="hot" rx="12"/>
+  <text x="334" y="314" class="c">SPSC queue</text>
+  <text x="334" y="336" class="s">MIDI callback</text>
+
+  <path d="M256 138 H312" class="edge"/>
+  <path d="M256 228 C286 228 286 150 312 146" class="edge"/>
+  <path d="M256 318 H312" class="edge"/>
+
+  <rect x="560" y="86" width="330" height="440" class="box" stroke="#2dd4ee" stroke-width="1.8" rx="12"/>
+  <text x="582" y="116" class="c" font-size="18">AudioEngine::process()</text>
+  <text x="582" y="136" class="s">no allocation · no locks · no syscalls</text>
+
+  <rect x="586" y="154" width="278" height="58" class="hot" rx="12"/>
+  <text x="602" y="178" class="c">16 string voices</text>
+  <text x="602" y="198" class="s">4 octave pools · A1–A5 · per-voice binaural</text>
+
+  <rect x="586" y="228" width="278" height="58" class="box" rx="12"/>
+  <text x="602" y="252" class="t">soundboard plate</text>
+  <text x="602" y="272" class="s">2D stiff plate FDTD · clamped</text>
+
+  <rect x="586" y="302" width="278" height="58" class="box" rx="12"/>
+  <text x="602" y="326" class="t">gong plate</text>
+  <text x="602" y="346" class="s">free-edge stiff plate FDTD</text>
+
+  <rect x="586" y="376" width="278" height="58" class="box" rx="12"/>
+  <text x="602" y="400" class="t">3D room</text>
+  <text x="602" y="420" class="s">32×24×20 · impedance walls</text>
+
+  <rect x="586" y="450" width="278" height="50" class="warm" rx="12"/>
+  <text x="602" y="472" class="a">binaural HRTF</text>
+  <text x="602" y="490" class="s">Woodworth ITD · head shadow</text>
+
+  <path d="M512 138 H556" class="edge"/>
+  <path d="M512 318 H556" class="edge"/>
+  <path d="M725 212 L725 226" class="edge"/>
+  <path d="M725 286 L725 300" class="edge"/>
+  <path d="M725 360 L725 374" class="edge"/>
+  <path d="M725 434 L725 448" class="edge"/>
+
+  <rect x="952" y="154" width="208" height="58" class="box" rx="12"/>
+  <text x="968" y="178" class="t">stereo out</text>
+  <text x="968" y="198" class="s">48 kHz · soft limiter</text>
+
+  <rect x="952" y="242" width="208" height="58" class="box" rx="12"/>
+  <text x="968" y="266" class="t">waveOut</text>
+  <text x="968" y="286" class="s">Windows real-time</text>
+
+  <rect x="952" y="330" width="208" height="58" class="box" rx="12"/>
+  <text x="968" y="354" class="t">WAV writer</text>
+  <text x="968" y="374" class="s">float32 · 24-bit PCM</text>
+
+  <path d="M890 476 C922 476 922 190 948 184" class="edge2"/>
+  <path d="M912 270 H948" class="edge"/>
+  <path d="M890 476 C922 476 922 358 948 358" class="edge2"/>
+
+  <text x="40" y="566" class="s">Physics: damped Kirchhoff–Love plate · nonlinear Kirchhoff–Carrier string · 3D acoustic wave equation</text>
+  <text x="40" y="590" class="s">Numerics: 5-point / 13-point / 7-point stencils · von-Neumann CFL · energy diagnostics</text>
+</svg>
