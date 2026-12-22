@@ -2,6 +2,21 @@
 
 All notable changes to RESONANCE-FDTD are documented here.
 
+## Unreleased
+
+### Added
+
+- SMF format 0/1 SMPTE timing (24/25/29.97/30 fps) alongside PPQN tempo maps.
+- Test coverage for every frame-rate code and format 1 tempo/track duration.
+
+### Fixed
+
+- Preserve the latest End of Track time, including trailing rests.
+- Reject invalid format/division, incomplete track counts and missing or
+  malformed End of Track events without replacing the prior parsed result.
+- Reserve the fixed demo schedule up front, avoiding vector growth and a
+  GCC 14 diagnostic during the warnings-as-errors build.
+
 ## 1.4.0 — 2026-12-14
 
 ### Changed

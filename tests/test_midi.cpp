@@ -27,6 +27,115 @@ void put32(std::vector<std::uint8_t>& b, std::uint32_t v) {
     b.push_back(static_cast<std::uint8_t>(v));
 }
 
+void put_vlq(std::vector<std::uint8_t>& b, std::uint32_t v) {
+    std::uint8_t reversed[4] = {static_cast<std::uint8_t>(v & 0x7Fu)};
+    int n = 1;
+    while ((v >>= 7) != 0) reversed[n++] = static_cast<std::uint8_t>((v & 0x7Fu) | 0x80u);
+    while (n > 0) b.push_back(reversed[--n]);
+}
+
+std::vector<std::uint8_t> make_smf(
+    std::uint16_t format, std::uint16_t division,
+    const std::vector<std::vector<std::uint8_t>>& tracks) {
+    std::vector<std::uint8_t> bytes = {'M', 'T', 'h', 'd'};
+    put32(bytes, 6);
+    bytes.insert(bytes.end(), {static_cast<std::uint8_t>(format >> 8),
+                               static_cast<std::uint8_t>(format),
+                               static_cast<std::uint8_t>(tracks.size() >> 8),
+                               static_cast<std::uint8_t>(tracks.size()),
+                               static_cast<std::uint8_t>(division >> 8),
+                               static_cast<std::uint8_t>(division)});
+    for (const auto& track : tracks) {
+        bytes.insert(bytes.end(), {'M', 'T', 'r', 'k'});
+        put32(bytes, static_cast<std::uint32_t>(track.size()));
+        bytes.insert(bytes.end(), track.begin(), track.end());
+    }
+    return bytes;
+}
+
+bool load_bytes(const std::filesystem::path& path,
+                const std::vector<std::uint8_t>& bytes, resonance::MidiFile& midi) {
+    {
+        std::ofstream file(path, std::ios::binary | std::ios::trunc);
+        file.write(reinterpret_cast<const char*>(bytes.data()),
+                   static_cast<std::streamsize>(bytes.size()));
+        if (!file) return false;
+    }
+    return resonance::load_midi_file(path.string(), midi);
+}
+
+void test_smpte(const std::filesystem::path& path) {
+    using namespace resonance;
+    for (int code : {24, 25, 29, 30}) {
+        // One nominal second, at 100 ticks/frame. Drop frame is 1001 ms.
+        const std::uint32_t interval = static_cast<std::uint32_t>((code == 29 ? 30 : code) * 100);
+        std::vector<std::uint8_t> track = {
+            0, 0xFF, 0x51, 3, 0x0F, 0x42, 0x40,  // tempo 1000000, ignored for SMPTE
+            0, 0x90, 60, 100
+        };
+        put_vlq(track, interval);
+        track.insert(track.end(), {0x80, 60, 0, 0, 0xB0, 64, 127,
+                                   0, 0xE0, 0, 0x60});
+        put_vlq(track, interval);  // Preserve the second, silent interval.
+        track.insert(track.end(), {0xFF, 0x2F, 0});
+        const auto division = static_cast<std::uint16_t>(((256 - code) << 8) | 100);
+        MidiFile midi;
+        require(load_bytes(path, make_smf(0, division, {track}), midi), "SMPTE load");
+        const double seconds = code == 29 ? 1.001 : 1.0;
+        require(midi.ticks_per_quarter == 0 && midi.ticks_per_frame == 100,
+                "SMPTE division fields");
+        const double fps = code == 29 ? 30000.0 / 1001.0 : code;
+        require(std::abs(midi.smpte_frames_per_second - fps) < 1e-10, "SMPTE frame rate");
+        require(midi.notes.size() == 2 && midi.controls.size() == 1 &&
+                    midi.pitch_bends.size() == 1, "SMPTE event counts");
+        if (midi.notes.size() == 2 && midi.controls.size() == 1 && midi.pitch_bends.size() == 1) {
+            require(std::abs(midi.notes.back().time - seconds) < 1e-8, "SMPTE note time");
+            require(std::abs(midi.controls[0].time - seconds) < 1e-8, "SMPTE CC time");
+            require(std::abs(midi.pitch_bends[0].time - seconds) < 1e-8, "SMPTE bend time");
+        }
+        require(std::abs(midi.duration - 2 * seconds) < 1e-8, "SMPTE trailing interval");
+    }
+}
+
+void test_ppqn_end_tick_and_invalid_headers(const std::filesystem::path& path) {
+    using namespace resonance;
+    // Format 1: tempo doubles at tick 480; conductor ends at tick 1440.
+    std::vector<std::uint8_t> conductor = {
+        0, 0xFF, 0x51, 3, 0x07, 0xA1, 0x20,
+        0x83, 0x60, 0xFF, 0x51, 3, 0x0F, 0x42, 0x40,
+        0x87, 0x40, 0xFF, 0x2F, 0
+    };
+    std::vector<std::uint8_t> melody = {0, 0x90, 60, 100, 0x87, 0x40, 0x80, 60, 0,
+                                         0, 0xFF, 0x2F, 0};
+    MidiFile midi;
+    const auto valid = make_smf(1, 480, {conductor, melody});
+    require(load_bytes(path, valid, midi), "format 1 load");
+    require(midi.ticks_per_quarter == 480 && midi.ticks_per_frame == 0, "PPQN fields");
+    require(midi.notes.size() == 2, "format 1 note count");
+    if (midi.notes.size() == 2) {
+        require(std::abs(midi.notes.back().time - 1.5) < 1e-8, "PPQN tempo change");
+    }
+    require(std::abs(midi.duration - 2.5) < 1e-8, "conductor End of Track included");
+
+    // A bad load does not partially replace the valid file's metadata or events.
+    auto bad_count = valid;
+    bad_count[11] = 3;
+    auto bad_length = valid;
+    bad_length[4] = bad_length[5] = bad_length[6] = bad_length[7] = 0xFF;
+    for (const auto& invalid : {
+            bad_count, bad_length, make_smf(2, 480, {melody}),
+            make_smf(0, 480, {conductor, melody}),
+            make_smf(0, 0, {melody}), make_smf(0, 0xE700, {melody}),
+            make_smf(0, 0xE664, {melody}),     // unsupported -26 fps
+            make_smf(0, 480, {{0, 0x90, 60, 100}}),  // no End of Track
+            make_smf(0, 480, {{0, 0xFF, 0x2F, 1, 0}})}) {
+        require(!load_bytes(path, invalid, midi), "malformed timing/track accepted");
+        require(midi.format == 1 && midi.notes.size() == 2 &&
+                    std::abs(midi.duration - 2.5) < 1e-8,
+                "failed load changed previous result");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -108,9 +217,11 @@ int main() {
                             midi),
             "missing file accepted");
 
+    test_smpte(path);
+    test_ppqn_end_tick_and_invalid_headers(path);
     std::filesystem::remove(path);
     if (failures == 0) {
-        std::printf("[midi] OK - SMF tempo map and note events verified\n");
+        std::printf("[midi] OK - PPQN/SMPTE timing, channel events and track ends verified\n");
     }
     return failures == 0 ? 0 : 1;
 }

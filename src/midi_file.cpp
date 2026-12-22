@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <utility>
 #include <vector>
 
 namespace resonance {
@@ -59,14 +60,14 @@ std::uint32_t be32(const std::vector<std::uint8_t>& data, std::size_t pos) {
 bool parse_track(const std::vector<std::uint8_t>& data, std::size_t pos,
                  std::size_t end, std::vector<RawNote>& notes,
                  std::vector<RawControl>& controls, std::vector<RawPitch>& pitches,
-                 std::vector<Tempo>& tempos) {
+                 std::vector<Tempo>& tempos, std::uint64_t& end_tick) {
     std::uint64_t tick = 0;
     std::uint8_t running = 0;
     while (pos < end) {
         std::uint32_t delta = 0;
         if (!read_vlq(data, pos, end, delta)) return false;
         tick += delta;
-        if (pos >= end) break;
+        if (pos >= end) return false;
 
         const std::uint8_t first = data[pos];
         std::uint8_t status = 0;
@@ -84,19 +85,23 @@ bool parse_track(const std::vector<std::uint8_t>& data, std::size_t pos,
             const std::uint8_t type = data[pos++];
             std::uint32_t len = 0;
             if (!read_vlq(data, pos, end, len)) return false;
-            if (pos + len > end) return false;
+            if (len > end - pos) return false;
             if (type == 0x51 && len == 3) {
                 const std::uint32_t us = (static_cast<std::uint32_t>(data[pos]) << 16) |
                                          (static_cast<std::uint32_t>(data[pos + 1]) << 8) |
                                          static_cast<std::uint32_t>(data[pos + 2]);
                 if (us > 0) tempos.push_back({tick, us});
             }
-            if (type == 0x2F) break;
+            if (type == 0x2F) {
+                if (len != 0 || pos != end) return false;
+                end_tick = std::max(end_tick, tick);
+                return true;
+            }
             pos += len;
         } else if (status == 0xF0 || status == 0xF7) {
             std::uint32_t len = 0;
             if (!read_vlq(data, pos, end, len)) return false;
-            if (pos + len > end) return false;
+            if (len > end - pos) return false;
             pos += len;
         } else {
             const std::uint8_t hi = status & 0xF0u;
@@ -121,10 +126,16 @@ bool parse_track(const std::vector<std::uint8_t>& data, std::size_t pos,
             }
         }
     }
-    return true;
+    return false;  // A track must terminate with an End of Track event.
 }
 
-double seconds_at(std::uint64_t tick, int tpq, const std::vector<Tempo>& tempos) {
+double seconds_at(std::uint64_t tick, const MidiFile& timing,
+                  const std::vector<Tempo>& tempos) {
+    if (timing.ticks_per_frame != 0) {
+        return static_cast<double>(tick) /
+               (timing.smpte_frames_per_second * timing.ticks_per_frame);
+    }
+    const int tpq = timing.ticks_per_quarter;
     std::uint64_t last = 0;
     std::uint32_t us = 500000;
     double seconds = 0.0;
@@ -151,90 +162,100 @@ bool load_midi_file(const std::string& path, MidiFile& out) {
         return false;
     }
     const std::uint32_t header_len = be32(data, 4);
-    if (header_len < 6 || 8 + header_len + 8 > data.size()) return false;
-    out.format = be16(data, 8);
+    if (header_len < 6 || header_len > data.size() - 8) return false;
+    MidiFile parsed;
+    parsed.format = be16(data, 8);
     const int tracks = be16(data, 10);
     const int division = be16(data, 12);
-    if (division & 0x8000) return false;  // SMPTE division unsupported
-    if (division <= 0) return false;
-    out.ticks_per_quarter = division;
-    out.notes.clear();
+    if (tracks == 0 || parsed.format > 1 || (parsed.format == 0 && tracks != 1)) {
+        return false;
+    }
+    if (division & 0x8000) {
+        // The high byte is a negative SMPTE frame-rate code.
+        const int frame_code = 256 - (division >> 8);
+        parsed.ticks_per_frame = division & 0xFF;
+        if (parsed.ticks_per_frame == 0) return false;
+        switch (frame_code) {
+            case 24:
+            case 25:
+            case 30: parsed.smpte_frames_per_second = frame_code; break;
+            case 29: parsed.smpte_frames_per_second = 30000.0 / 1001.0; break;
+            default: return false;
+        }
+        parsed.ticks_per_quarter = 0;
+    } else {
+        if (division == 0) return false;
+        parsed.ticks_per_quarter = division;
+    }
 
-    std::size_t pos = 8 + header_len;
+    std::size_t pos = 8 + static_cast<std::size_t>(header_len);
     std::vector<RawNote> raw;
     std::vector<RawControl> raw_controls;
     std::vector<RawPitch> raw_pitches;
     std::vector<Tempo> tempos;
     int parsed_tracks = 0;
-    while (pos + 8 <= data.size() && parsed_tracks < tracks) {
+    std::uint64_t end_tick = 0;
+    while (data.size() - pos >= 8 && parsed_tracks < tracks) {
         const std::uint32_t len = be32(data, pos + 4);
         const std::size_t body = pos + 8;
-        if (body + len > data.size()) return false;
+        if (len > data.size() - body) return false;
         if (data[pos] == 'M' && data[pos + 1] == 'T' && data[pos + 2] == 'r' &&
             data[pos + 3] == 'k') {
             if (!parse_track(data, body, body + len, raw, raw_controls, raw_pitches,
-                             tempos)) {
+                             tempos, end_tick)) {
                 return false;
             }
             ++parsed_tracks;
         }
         pos = body + len;
     }
-    if (parsed_tracks == 0) return false;
+    if (parsed_tracks != tracks) return false;
 
-    std::sort(tempos.begin(), tempos.end(),
-              [](const Tempo& a, const Tempo& b) { return a.tick < b.tick; });
+    std::stable_sort(tempos.begin(), tempos.end(),
+                     [](const Tempo& a, const Tempo& b) { return a.tick < b.tick; });
 
-    out.controls.clear();
-    out.controls.reserve(raw_controls.size());
+    parsed.controls.reserve(raw_controls.size());
     for (const RawControl& c : raw_controls) {
         MidiControlEvent e;
-        e.time = seconds_at(c.tick, out.ticks_per_quarter, tempos);
+        e.time = seconds_at(c.tick, parsed, tempos);
         e.controller = c.controller;
         e.value = c.value;
-        out.controls.push_back(e);
+        parsed.controls.push_back(e);
     }
-    std::sort(out.controls.begin(), out.controls.end(),
-              [](const MidiControlEvent& a, const MidiControlEvent& b) {
-                  return a.time < b.time;
-              });
+    std::stable_sort(parsed.controls.begin(), parsed.controls.end(),
+                     [](const MidiControlEvent& a, const MidiControlEvent& b) {
+                         return a.time < b.time;
+                     });
 
-    out.pitch_bends.clear();
-    out.pitch_bends.reserve(raw_pitches.size());
+    parsed.pitch_bends.reserve(raw_pitches.size());
     for (const RawPitch& p : raw_pitches) {
         MidiPitchEvent e;
-        e.time = seconds_at(p.tick, out.ticks_per_quarter, tempos);
+        e.time = seconds_at(p.tick, parsed, tempos);
         e.semitones = p.semitones;
-        out.pitch_bends.push_back(e);
+        parsed.pitch_bends.push_back(e);
     }
-    std::sort(out.pitch_bends.begin(), out.pitch_bends.end(),
-              [](const MidiPitchEvent& a, const MidiPitchEvent& b) {
-                  return a.time < b.time;
-              });
+    std::stable_sort(parsed.pitch_bends.begin(), parsed.pitch_bends.end(),
+                     [](const MidiPitchEvent& a, const MidiPitchEvent& b) {
+                         return a.time < b.time;
+                     });
 
-    out.notes.reserve(raw.size());
+    parsed.notes.reserve(raw.size());
     for (const RawNote& n : raw) {
         MidiNoteEvent e;
-        e.time = seconds_at(n.tick, out.ticks_per_quarter, tempos);
+        e.time = seconds_at(n.tick, parsed, tempos);
         e.note = n.note;
         e.velocity = n.velocity;
         e.on = n.on;
-        out.notes.push_back(e);
+        parsed.notes.push_back(e);
     }
     // Note-offs before note-ons at the same timestamp (legato retrigger).
-    std::sort(out.notes.begin(), out.notes.end(),
-              [](const MidiNoteEvent& a, const MidiNoteEvent& b) {
-                  if (a.time != b.time) return a.time < b.time;
-                  return static_cast<int>(a.on) < static_cast<int>(b.on);
-              });
-    out.duration = 0.0;
-    if (!out.notes.empty()) out.duration = std::max(out.duration, out.notes.back().time);
-    if (!out.controls.empty()) {
-        out.duration = std::max(out.duration, out.controls.back().time);
-    }
-    if (!out.pitch_bends.empty()) {
-        out.duration = std::max(out.duration, out.pitch_bends.back().time);
-    }
+    std::stable_sort(parsed.notes.begin(), parsed.notes.end(),
+                     [](const MidiNoteEvent& a, const MidiNoteEvent& b) {
+                         if (a.time != b.time) return a.time < b.time;
+                         return static_cast<int>(a.on) < static_cast<int>(b.on);
+                     });
+    parsed.duration = seconds_at(end_tick, parsed, tempos);
+    out = std::move(parsed);
     return true;
 }
 

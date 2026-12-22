@@ -548,6 +548,7 @@ bool AudioEngine::render(const std::string& path, double seconds,
 
 std::vector<ScheduledCommand> demo_schedule() {
     std::vector<ScheduledCommand> schedule;
+    schedule.reserve(13);  // The fixed demo below contains thirteen commands.
     auto add = [&schedule](double t, Command::Type type, float a = 0.0f, float b = 0.0f,
                            float c = 0.0f, float d = 0.0f) {
         Command cmd;

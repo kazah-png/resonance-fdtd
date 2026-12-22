@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Minimal Standard MIDI File (SMF) reader: tempo map + note on/off events.
+// Standard MIDI File (SMF) reader: PPQN/SMPTE timing + channel events.
 #pragma once
 
 #include <cstdint>
@@ -28,14 +28,17 @@ struct MidiPitchEvent {
 
 struct MidiFile {
     int format = 0;
-    int ticks_per_quarter = 480;
+    int ticks_per_quarter = 480;  // 0 for SMPTE time division
     double duration = 0.0;
     std::vector<MidiNoteEvent> notes;
     std::vector<MidiControlEvent> controls;
     std::vector<MidiPitchEvent> pitch_bends;
+    double smpte_frames_per_second = 0.0;  // 0 for PPQN
+    int ticks_per_frame = 0;
 };
 
-// Returns false on malformed files or unsupported SMPTE time division.
+// Returns false on malformed files or unsupported formats (only 0/1).
+// The output is replaced only after successful parsing.
 bool load_midi_file(const std::string& path, MidiFile& out);
 
 }  // namespace resonance
