@@ -80,7 +80,13 @@ Pitch bend shifts every held voice (and the lead string) by retuning `c0` in
 place, so the string state is preserved and the pitch glides without a
 retrigger.  The modulation wheel sets a depth for a 5.2 Hz, ±0.15-semitone
 vibrato.  The LFO is advanced per sample but the voices are retuned every 32
-samples (1.5 kHz control rate), which keeps the cost negligible.
+samples (1.5 kHz control rate), which keeps the cost negligible. Both the
+live WinMM callback and the SMF renderer translate CC1 values 0–127 to
+depth 0–1. In the file renderer the commands retain their event times and
+same-controller order, using the existing 64-sample scheduling blocks.
+`tools/test_midi_render.py` generates MIDI files independently and compares
+rendered held-note waveforms at depths 0, 64 and 127; a same-tick reset to
+zero must match the zero-depth render.
 
 ### Fused plate substep
 

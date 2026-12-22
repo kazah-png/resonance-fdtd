@@ -49,6 +49,9 @@ jobs:
       - name: Numerical tests
         run: ctest --test-dir build -C Release --output-on-failure
 
+      - name: Verify MIDI modulation through the renderer
+        run: ${{ matrix.python }} tools/test_midi_render.py ${{ matrix.exe }}
+
       - name: Build feature report
         run: ${{ matrix.exe }} --info
 

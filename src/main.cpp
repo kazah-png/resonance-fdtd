@@ -143,6 +143,9 @@ int render_midi(const std::string& input, const std::string& output) {
         if (cc.controller == 64) {
             c.type = cc.value >= 64 ? Command::Type::SustainOn
                                     : Command::Type::SustainOff;
+        } else if (cc.controller == 1) {
+            c.type = Command::Type::Modulation;
+            c.a = static_cast<float>(cc.value) / 127.0f;
         } else if (cc.controller == 120 || cc.controller == 123) {
             c.type = Command::Type::AllNotesOff;
         } else {

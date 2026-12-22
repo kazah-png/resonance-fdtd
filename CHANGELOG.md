@@ -11,6 +11,10 @@ All notable changes to RESONANCE-FDTD are documented here.
 
 ### Fixed
 
+- Schedule CC1 modulation in the offline SMF renderer, using the same
+  normalized wheel depth as live MIDI input. A generated-MIDI CLI test
+  checks the rendered waveform at three depths and a same-tick reset.
+
 - Preserve the latest End of Track time, including trailing rests.
 - Reject invalid format/division, incomplete track counts and missing or
   malformed End of Track events without replacing the prior parsed result.

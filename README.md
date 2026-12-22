@@ -168,8 +168,8 @@ image.  The whole voice bank is allocated in `AudioEngine::init`, so the audio
 callback remains allocation-free.
 
 A Standard MIDI File reader (format 0/1, tempo map, running status, note
-on/off, CC64 sustain, CC120/123 all-notes-off) feeds the same lock-free command
-queue. The reader supports musical PPQN tempo maps and
+on/off, CC1 modulation, CC64 sustain, CC120/123 all-notes-off, pitch bend)
+feeds the same lock-free command queue. The reader supports musical PPQN tempo maps and
 [SMPTE time division](https://learn.microsoft.com/en-us/windows/win32/multimedia/timing-information)
 at 24, 25, 29.97 (30 drop-frame) and 30 frames/s. SMPTE timestamps use the
 fixed frame rate independently of tempo events. The latest End of Track
@@ -185,7 +185,8 @@ thread writes into a second single-producer queue, so the audio callback still
 never locks or allocates.  Notes outside A1–A5 are octave-folded instead of
 clamped.  The sustain pedal keeps released voices ringing until CC64 goes up;
 re-striking a pedalled key reuses its voice.  Pitch bend (±2 semitones) and the
-modulation wheel (CC1, 5.2 Hz vibrato) retune every held string by changing
+modulation wheel (CC1, 5.2 Hz vibrato) work in both the offline SMF renderer
+and live MIDI input. They retune every held string by changing
 `c0` in place, without resetting its state.  `--realtime` also maps keys `1`–`8`
 to notes and `0` to all-notes-off.
 
