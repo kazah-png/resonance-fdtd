@@ -175,6 +175,14 @@ at 24, 25, 29.97 (30 drop-frame) and 30 frames/s. SMPTE timestamps use the
 fixed frame rate independently of tempo events. The latest End of Track
 sets the musical duration, including trailing rests, before the renderer adds
 its three-second decay tail.
+Channel payload bytes must be seven-bit values, even in messages the
+synthesizer ignores. Running status survives delta-times within a track,
+but is cleared by meta and SysEx/escape events; bare system statuses are
+rejected rather than misread as channel events. Unknown meta and
+length-delimited SysEx payloads remain opaque. The parser rejects invalid
+framing before replacing the previous successfully parsed file, following
+the [Standard MIDI Files 1.0 specification](https://midi.org/standard-midi-files),
+section “Track Chunks”.
 
 ```bash
 ./build/resonance-fdtd --render-midi song.mid song.wav

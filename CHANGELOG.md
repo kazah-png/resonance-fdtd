@@ -11,6 +11,12 @@ All notable changes to RESONANCE-FDTD are documented here.
 
 ### Fixed
 
+- Validate all channel-event data bytes, including ignored program and
+  pressure messages. Clear running status at meta and SysEx/escape
+  boundaries; reject bare system statuses and invalid meta types.
+  Test every channel, both payload widths, legal opaque data and
+  malformed framing without changing the last successfully parsed file.
+
 - Schedule CC1 modulation in the offline SMF renderer, using the same
   normalized wheel depth as live MIDI input. A generated-MIDI CLI test
   checks the rendered waveform at three depths and a same-tick reset.

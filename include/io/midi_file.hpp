@@ -38,6 +38,7 @@ struct MidiFile {
 };
 
 // Returns false on malformed files or unsupported formats (only 0/1).
+// Running status is local to channel-event sequences; meta/SysEx clears it.
 // The output is replaced only after successful parsing.
 bool load_midi_file(const std::string& path, MidiFile& out);
 

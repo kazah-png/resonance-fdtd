@@ -136,6 +136,98 @@ void test_ppqn_end_tick_and_invalid_headers(const std::filesystem::path& path) {
     }
 }
 
+void test_event_framing(const std::filesystem::path& path) {
+    using namespace resonance;
+    // Running status crosses delta-times, but a new status is mandatory
+    // after a meta or SysEx event. Even ignored channel messages must
+    // consume the correct one- or two-byte payload.
+    const std::vector<std::uint8_t> good = {
+        0, 0x92, 60, 127,
+        0x83, 0x60, 60, 0,                          // running note-off
+        0, 0xC2, 1, 0, 127,                        // program, running program
+        0, 0xD2, 0, 0, 127,                        // pressure, running pressure
+        0, 0xA2, 60, 12, 0, 60, 13,                // poly pressure (ignored)
+        0, 0xB2, 1, 64, 0x83, 0x60, 1, 0,          // running CC
+        0, 0xE2, 0, 0, 0, 127, 127,                // running pitch
+        0, 0xFF, 0x7F, 4, 0x01, 0x80, 0xFF, 0x00, // opaque meta payload
+        0, 0xF0, 2, 0x7D, 0xF7,                    // complete SysEx
+        0, 0xF7, 3, 0xF8, 0xF1, 0x12,              // opaque escape payload
+        0, 0x82, 61, 64,
+        0, 62, 64,                                 // running explicit note-off
+        0, 0x92, 63, 1,
+        0x83, 0x60, 63, 0,
+        0, 0xFF, 0x2F, 0
+    };
+    MidiFile midi;
+    require(load_bytes(path, make_smf(0, 480, {good}), midi),
+            "valid running/meta/SysEx framing");
+    require(midi.notes.size() == 6 && midi.controls.size() == 2 &&
+                midi.pitch_bends.size() == 2, "framed event counts");
+    if (midi.notes.size() == 6 && midi.controls.size() == 2 && midi.pitch_bends.size() == 2) {
+        const int notes[] = {60, 60, 61, 62, 63, 63};
+        const double times[] = {0, 0.5, 1.0, 1.0, 1.0, 1.5};
+        for (std::size_t n = 0; n < 6; ++n) {
+            require(midi.notes[n].note == notes[n] &&
+                        std::abs(midi.notes[n].time - times[n]) < 1e-8,
+                    "framed note value/time");
+        }
+        require(midi.controls[0].value == 64 && midi.controls[1].value == 0 &&
+                    std::abs(midi.controls[1].time - 1.0) < 1e-8,
+                "running CC values/time");
+        require(midi.pitch_bends[0].semitones == -2.0 &&
+                    std::abs(midi.pitch_bends[1].semitones -
+                             (8191.0 / 8192.0 * 2.0)) < 1e-8,
+                "running pitch data bounds");
+    }
+    const auto preserved = [&] {
+        return midi.format == 0 && midi.ticks_per_quarter == 480 &&
+               midi.notes.size() == 6 && midi.controls.size() == 2 &&
+               midi.pitch_bends.size() == 2 && std::abs(midi.duration - 1.5) < 1e-8 &&
+               midi.notes.front().note == 60 && midi.controls.front().value == 64 &&
+               midi.pitch_bends.front().semitones == -2.0;
+    };
+    const auto reject = [&](std::vector<std::uint8_t> track, const char* message) {
+        require(load_bytes(path, make_smf(0, 480, {good}), midi), "restore valid framing");
+        track.insert(track.end(), {0, 0xFF, 0x2F, 0});
+        require(!load_bytes(path, make_smf(0, 480, {track}), midi), message);
+        require(preserved(), "failed event load changed previous result");
+    };
+
+    for (const auto& event : std::vector<std::vector<std::uint8_t>>{
+             {0, 0xFF, 1, 0}, {0, 0xF0, 2, 0x7D, 0xF7}, {0, 0xF7, 1, 0xF8}}) {
+        std::vector<std::uint8_t> track = {0, 0x90, 60, 100};
+        track.insert(track.end(), event.begin(), event.end());
+        track.insert(track.end(), {0, 61, 100});    // stale running status
+        reject(track, "running status survived non-channel event");
+    }
+    for (int type = 0x80; type <= 0xE0; type += 0x10) {
+        for (int channel = 0; channel < 16; ++channel) {
+            const auto status = static_cast<std::uint8_t>(type + channel);
+            const bool short_event = type == 0xC0 || type == 0xD0;
+            std::vector<std::uint8_t> first = {0, status, 0x80};
+            if (!short_event) first.push_back(1);
+            reject(first, "status byte used as first channel data byte");
+            if (!short_event) {
+                reject({0, status, 1, 0xFF}, "status byte used as second channel data byte");
+                reject({0, status, 1, 2, 0, 3, 0x90},
+                       "invalid second data byte under running status");
+            }
+        }
+    }
+    for (int status = 0xF1; status <= 0xFE; ++status) {
+        if (status == 0xF7) continue;
+        reject({0, static_cast<std::uint8_t>(status), 1, 2},
+               "bare system status treated as channel event");
+    }
+    reject({0, 0xFF, 0x80, 0}, "invalid meta-event type");
+    reject({0, 60, 100}, "running status without initial channel event");
+    // A channel status does not carry across MTrk chunks.
+    require(!load_bytes(path, make_smf(1, 480, {
+                {0, 0x90, 60, 100, 0, 0xFF, 0x2F, 0},
+                {0, 61, 100, 0, 0xFF, 0x2F, 0}}), midi), "cross-track running status");
+    require(preserved(), "cross-track rejection changed previous result");
+}
+
 }  // namespace
 
 int main() {
@@ -219,9 +311,10 @@ int main() {
 
     test_smpte(path);
     test_ppqn_end_tick_and_invalid_headers(path);
+    test_event_framing(path);
     std::filesystem::remove(path);
     if (failures == 0) {
-        std::printf("[midi] OK - PPQN/SMPTE timing, channel events and track ends verified\n");
+        std::printf("[midi] OK - PPQN/SMPTE timing, channel framing and track ends verified\n");
     }
     return failures == 0 ? 0 : 1;
 }

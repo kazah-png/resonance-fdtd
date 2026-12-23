@@ -74,7 +74,10 @@ bool parse_track(const std::vector<std::uint8_t>& data, std::size_t pos,
         if ((first & 0x80u) != 0) {
             status = first;
             ++pos;
-            if (status < 0xF0) running = status;
+            // SMF running status belongs only to channel messages.
+            // Meta and length-prefixed SysEx/escape events cancel it
+            // even when their data is ignored.
+            running = status < 0xF0 ? status : 0;
         } else {
             status = running;
             if (status == 0) return false;
@@ -83,6 +86,7 @@ bool parse_track(const std::vector<std::uint8_t>& data, std::size_t pos,
         if (status == 0xFF) {
             if (pos >= end) return false;
             const std::uint8_t type = data[pos++];
+            if ((type & 0x80u) != 0) return false;
             std::uint32_t len = 0;
             if (!read_vlq(data, pos, end, len)) return false;
             if (len > end - pos) return false;
@@ -104,15 +108,21 @@ bool parse_track(const std::vector<std::uint8_t>& data, std::size_t pos,
             if (len > end - pos) return false;
             pos += len;
         } else {
+            // Bare system-common/realtime bytes are not MTrk events.
+            // They can be carried as opaque bytes in an F7 escape.
+            if (status >= 0xF0) return false;
             const std::uint8_t hi = status & 0xF0u;
-            if (hi == 0xC0 || hi == 0xD0) {
-                if (pos + 1 > end) return false;
-                pos += 1;
+            const std::size_t count = (hi == 0xC0 || hi == 0xD0) ? 1 : 2;
+            if (count > end - pos) return false;
+            for (std::size_t i = 0; i < count; ++i) {
+                if ((data[pos + i] & 0x80u) != 0) return false;
+            }
+            if (count == 1) {
+                ++pos;
             } else {
-                if (pos + 2 > end) return false;
                 const int d1 = data[pos];
                 const int d2 = data[pos + 1];
-                pos += 2;
+                pos += count;
                 if (hi == 0x90 && d2 > 0) {
                     notes.push_back({tick, d1, d2, true});
                 } else if (hi == 0x80 || hi == 0x90) {
