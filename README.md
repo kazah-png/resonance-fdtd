@@ -172,7 +172,13 @@ on/off, CC1 modulation, CC64 sustain, CC120/123 all-notes-off, pitch bend)
 feeds the same lock-free command queue. The reader supports musical PPQN tempo maps and
 [SMPTE time division](https://learn.microsoft.com/en-us/windows/win32/multimedia/timing-information)
 at 24, 25, 29.97 (30 drop-frame) and 30 frames/s. SMPTE timestamps use the
-fixed frame rate independently of tempo events. The latest End of Track
+fixed frame rate independently of tempo events. PPQN changes are stably
+sorted and indexed with accumulated elapsed seconds, so each timestamp uses
+a binary search instead of rescanning every previous tempo change. A
+duplicate tick keeps the last tempo in the established track/event order;
+the default before the first change is 500,000 µs per quarter. Notes,
+controls, pitch bends and End of Track share that same index.
+The latest End of Track
 sets the musical duration, including trailing rests, before the renderer adds
 its three-second decay tail.
 Channel payload bytes must be seven-bit values, even in messages the

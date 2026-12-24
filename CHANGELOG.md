@@ -9,6 +9,18 @@ All notable changes to RESONANCE-FDTD are documented here.
 - SMF format 0/1 SMPTE timing (24/25/29.97/30 fps) alongside PPQN tempo maps.
 - Test coverage for every frame-rate code and format 1 tempo/track duration.
 
+### Changed
+
+- Index accumulated PPQN tempo times once, then use logarithmic lookups
+  for event timestamps and duration rather than repeated linear scans.
+  Preserve default tempo, stable duplicate-tick ordering and SMPTE
+  timing. A parser-only fixture with 37,450 tempo entries and 65,537
+  control/bend timestamps checks every timestamp against an integer
+  oracle. On one local GCC 14.2 -O2 run set (three runs per binary),
+  the full MIDI parser test executable's median wall time went from
+  3.81 s to 0.017 s. This is a fixture measurement, not an audio/render
+  benchmark or a CI timing threshold.
+
 ### Fixed
 
 - Validate all channel-event data bytes, including ignored program and

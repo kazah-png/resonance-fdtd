@@ -136,6 +136,97 @@ void test_ppqn_end_tick_and_invalid_headers(const std::filesystem::path& path) {
     }
 }
 
+void append_tempo(std::vector<std::uint8_t>& track, std::uint32_t delta,
+                  std::uint32_t us) {
+    put_vlq(track, delta);
+    track.insert(track.end(), {0xFF, 0x51, 3,
+                               static_cast<std::uint8_t>(us >> 16),
+                               static_cast<std::uint8_t>(us >> 8),
+                               static_cast<std::uint8_t>(us)});
+}
+
+void test_tempo_index(const std::filesystem::path& path) {
+    using namespace resonance;
+    constexpr std::uint32_t count = 32768;
+    constexpr std::uint32_t tpq = 997;
+    constexpr std::uint32_t stride = 9;
+    constexpr double denominator = 1000000.0 * tpq;
+    std::vector<std::uint8_t> conductor;
+    std::vector<std::uint8_t> control = {0, 0xB0, 1, 0};
+    std::vector<std::uint64_t> at_boundary = {0};
+    std::vector<std::uint64_t> after_boundary;
+    std::uint64_t tick_us = 0;
+    std::uint32_t previous = 500000;
+    // The oracle accumulates integer tick*microsecond products, independent
+    // of the parser's floating point segment arithmetic.
+    for (std::uint32_t n = 0; n < count; ++n) {
+        const std::uint32_t elapsed = n == 0 ? 3 : stride;
+        tick_us += static_cast<std::uint64_t>(elapsed) * previous;
+        std::uint32_t next = 250000 + (n * 17u) % 700001;
+        append_tempo(conductor, elapsed, next);
+        if (n % 7 == 0) {
+            // Last tempo at a duplicate tick governs the following interval.
+            next += 137;
+            append_tempo(conductor, 0, next);
+        }
+        put_vlq(control, n == 0 ? 3 : stride - 1);
+        control.insert(control.end(), {0xB0, 1, static_cast<std::uint8_t>(n % 128)});
+        put_vlq(control, 1);
+        control.insert(control.end(), {0xE0, 0, 64});
+        at_boundary.push_back(tick_us);
+        after_boundary.push_back(tick_us + next);
+        previous = next;
+    }
+    put_vlq(conductor, 20);  // latest track end is beyond the last event
+    conductor.insert(conductor.end(), {0xFF, 0x2F, 0});
+    control.insert(control.end(), {0, 0xFF, 0x2F, 0});
+    MidiFile midi;
+    require(load_bytes(path, make_smf(1, tpq, {conductor, control}), midi),
+            "large tempo index load");
+    require(midi.controls.size() == at_boundary.size() &&
+                midi.pitch_bends.size() == after_boundary.size() && midi.notes.empty(),
+            "large tempo index counts");
+    if (midi.controls.size() == at_boundary.size() &&
+        midi.pitch_bends.size() == after_boundary.size()) {
+        for (std::size_t n = 0; n < at_boundary.size(); ++n) {
+            require(std::abs(midi.controls[n].time -
+                             static_cast<double>(at_boundary[n]) / denominator) < 1e-8,
+                    "indexed CC at exact tempo boundary");
+        }
+        for (std::size_t n = 0; n < after_boundary.size(); ++n) {
+            require(std::abs(midi.pitch_bends[n].time -
+                             static_cast<double>(after_boundary[n]) / denominator) < 1e-8,
+                    "indexed bend inside tempo interval");
+        }
+    }
+    require(std::abs(midi.duration -
+                     static_cast<double>(tick_us + 20u * previous) / denominator) < 1e-8,
+            "indexed End of Track beyond last event");
+
+    // Preserve the established stable order of same-tick tempo entries
+    // across tracks, including before the first change and at the change.
+    std::vector<std::uint8_t> first;
+    append_tempo(first, 4, 600000);
+    append_tempo(first, 0, 700000);
+    first.insert(first.end(), {8, 0xFF, 0x2F, 0});
+    std::vector<std::uint8_t> second = {0, 0xB0, 1, 1, 3, 0xB0, 1, 2};
+    append_tempo(second, 1, 800000);
+    second.insert(second.end(), {0, 0xB0, 1, 3, 1, 0xB0, 1, 4,
+                                 0, 0xB0, 1, 5, 0, 0xFF, 0x2F, 0});
+    require(load_bytes(path, make_smf(1, 100, {first, second}), midi),
+            "same-tick cross-track tempo index load");
+    require(midi.controls.size() == 5, "same-tick controls retained");
+    if (midi.controls.size() == 5) {
+        const double expected[] = {0.0, 0.015, 0.020, 0.028, 0.028};
+        for (std::size_t n = 0; n < 5; ++n) {
+            require(midi.controls[n].value == static_cast<int>(n+1) &&
+                        std::abs(midi.controls[n].time - expected[n]) < 1e-10,
+                    "same-tick stable order or tempo value");
+        }
+    }
+    require(std::abs(midi.duration - 0.084) < 1e-10, "duplicate tempo duration");
+}
+
 void test_event_framing(const std::filesystem::path& path) {
     using namespace resonance;
     // Running status crosses delta-times, but a new status is mandatory
@@ -312,6 +403,7 @@ int main() {
     test_smpte(path);
     test_ppqn_end_tick_and_invalid_headers(path);
     test_event_framing(path);
+    test_tempo_index(path);
     std::filesystem::remove(path);
     if (failures == 0) {
         std::printf("[midi] OK - PPQN/SMPTE timing, channel framing and track ends verified\n");

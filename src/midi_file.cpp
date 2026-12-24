@@ -13,6 +13,7 @@ namespace {
 struct Tempo {
     std::uint64_t tick = 0;
     std::uint32_t us_per_quarter = 500000;
+    double seconds = 0.0;  // elapsed time at this tempo change
 };
 
 struct RawNote {
@@ -139,6 +140,24 @@ bool parse_track(const std::vector<std::uint8_t>& data, std::size_t pos,
     return false;  // A track must terminate with an End of Track event.
 }
 
+double segment_seconds(std::uint64_t ticks, std::uint32_t us, int tpq) {
+    return static_cast<double>(ticks) * us / 1.0e6 / static_cast<double>(tpq);
+}
+
+void index_tempos(std::vector<Tempo>& tempos, int tpq) {
+    std::stable_sort(tempos.begin(), tempos.end(),
+                     [](const Tempo& a, const Tempo& b) { return a.tick < b.tick; });
+    std::uint64_t last = 0;
+    std::uint32_t us = 500000;
+    double seconds = 0.0;
+    for (Tempo& tempo : tempos) {
+        seconds += segment_seconds(tempo.tick - last, us, tpq);
+        tempo.seconds = seconds;
+        last = tempo.tick;
+        us = tempo.us_per_quarter;
+    }
+}
+
 double seconds_at(std::uint64_t tick, const MidiFile& timing,
                   const std::vector<Tempo>& tempos) {
     if (timing.ticks_per_frame != 0) {
@@ -146,18 +165,16 @@ double seconds_at(std::uint64_t tick, const MidiFile& timing,
                (timing.smpte_frames_per_second * timing.ticks_per_frame);
     }
     const int tpq = timing.ticks_per_quarter;
-    std::uint64_t last = 0;
-    std::uint32_t us = 500000;
-    double seconds = 0.0;
-    for (const Tempo& t : tempos) {
-        if (t.tick > tick) break;
-        seconds += static_cast<double>(t.tick - last) * us / 1.0e6 /
-                   static_cast<double>(tpq);
-        last = t.tick;
-        us = t.us_per_quarter;
-    }
-    seconds += static_cast<double>(tick - last) * us / 1.0e6 / static_cast<double>(tpq);
-    return seconds;
+    const auto next = std::upper_bound(
+        tempos.begin(), tempos.end(), tick,
+        [](std::uint64_t value, const Tempo& tempo) { return value < tempo.tick; });
+    if (next == tempos.begin()) return segment_seconds(tick, 500000, tpq);
+    // upper_bound chooses the last tempo at a duplicate tick, just
+    // as the original stable linear scan did. Its accumulated elapsed
+    // time is shared by notes, controls, bends and the final track end.
+    const Tempo& previous = *std::prev(next);
+    return previous.seconds + segment_seconds(tick - previous.tick,
+                                               previous.us_per_quarter, tpq);
 }
 
 }  // namespace
@@ -221,8 +238,7 @@ bool load_midi_file(const std::string& path, MidiFile& out) {
     }
     if (parsed_tracks != tracks) return false;
 
-    std::stable_sort(tempos.begin(), tempos.end(),
-                     [](const Tempo& a, const Tempo& b) { return a.tick < b.tick; });
+    if (parsed.ticks_per_frame == 0) index_tempos(tempos, parsed.ticks_per_quarter);
 
     parsed.controls.reserve(raw_controls.size());
     for (const RawControl& c : raw_controls) {
