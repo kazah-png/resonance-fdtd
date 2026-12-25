@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Standard MIDI File parser checks: header, tempo map, note pairing, duration.
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -319,6 +320,133 @@ void test_event_framing(const std::filesystem::path& path) {
     require(preserved(), "cross-track rejection changed previous result");
 }
 
+
+void test_chunk_inventory(const std::filesystem::path& path) {
+    using namespace resonance;
+    using Bytes = std::vector<std::uint8_t>;
+    const Bytes cc = {0, 0xB0, 1, 37, 0x83, 0x60, 0xFF, 0x2F, 0};
+    const Bytes bend = {0x83, 0x60, 0xE0, 0, 0x60, 0x83, 0x60, 0xFF, 0x2F, 0};
+    const auto chunk = [](const char* type, const Bytes& payload) {
+        Bytes bytes = {static_cast<std::uint8_t>(type[0]),
+                       static_cast<std::uint8_t>(type[1]),
+                       static_cast<std::uint8_t>(type[2]),
+                       static_cast<std::uint8_t>(type[3])};
+        put32(bytes, static_cast<std::uint32_t>(payload.size()));
+        bytes.insert(bytes.end(), payload.begin(), payload.end());
+        return bytes;
+    };
+    const auto append = [](Bytes& bytes, const Bytes& more) {
+        bytes.insert(bytes.end(), more.begin(), more.end());
+    };
+    const auto track_a = chunk("MTrk", cc);
+    const auto track_b = chunk("MTrk", bend);
+    const auto header = [&](int format, int count, std::size_t extra) {
+        Bytes payload = {0, static_cast<std::uint8_t>(format), 0,
+                         static_cast<std::uint8_t>(count), 1, 0xE0};
+        payload.insert(payload.end(), extra, 0xFF);
+        return chunk("MThd", payload);
+    };
+    const auto same_events = [](const MidiFile& midi, int format) {
+        if (midi.format != format || midi.ticks_per_quarter != 480 ||
+            midi.ticks_per_frame != 0 || midi.smpte_frames_per_second != 0.0 ||
+            !midi.notes.empty() || midi.controls.size() != 1 ||
+            midi.pitch_bends.size() != static_cast<std::size_t>(format)) {
+            return false;
+        }
+        const auto& c = midi.controls[0];
+        if (c.time != 0.0 || c.controller != 1 || c.value != 37) return false;
+        if (format == 1) {
+            const auto& b = midi.pitch_bends[0];
+            return b.time == 0.5 && b.semitones == 1.0 && midi.duration == 1.0;
+        }
+        return midi.duration == 0.5;
+    };
+    // Unknown chunk payloads can contain apparent track/header markers:
+    // only the declared length advances the parser, including odd lengths.
+    const Bytes opaque = {'M', 'T', 'r', 'k', 0, 0, 0, 0,
+                          'M', 'T', 'h', 'd', 0xFF, 0x80, 0, 0x2F, 0};
+    MidiFile midi;
+    for (int format : {0, 1}) {
+        for (std::size_t extra : {0u, 1u, 9u}) {
+            for (std::size_t size : {0u, 1u, 7u, 8u, 17u, 257u}) {
+                Bytes payload;
+                for (std::size_t i = 0; i < size; ++i) {
+                    payload.push_back(opaque[i % opaque.size()]);
+                }
+                const auto alien = chunk("xtra", payload);
+                const int tracks = format + 1;
+                // All subsets of the positions before, between and after tracks.
+                for (unsigned mask = 0; mask < (1u << (tracks + 1)); ++mask) {
+                    auto bytes = header(format, tracks, extra);
+                    for (int i = 0; i <= tracks; ++i) {
+                        if ((mask & (1u << i)) != 0u) append(bytes, alien);
+                        if (i == 0) append(bytes, track_a);
+                        if (i == 1 && format == 1) append(bytes, track_b);
+                    }
+                    require(load_bytes(path, bytes, midi), "valid chunk inventory rejected");
+                    require(same_events(midi, format), "opaque chunk changed parsed events");
+                }
+            }
+        }
+    }
+
+    auto base = header(1, 2, 0);
+    append(base, track_a);
+    const auto between = base.size();
+    append(base, track_b);
+    require(load_bytes(path, base, midi), "restore valid chunk inventory");
+    // Use the canonical parsed object as a sentinel. Every rejected file
+    // must leave its metadata, controller, bend and duration intact.
+    int rejected = 0;
+    const auto reject = [&](Bytes bytes) {
+        ++rejected;
+        require(load_bytes(path, base, midi), "restore sentinel before rejected inventory");
+        require(!load_bytes(path, bytes, midi), "malformed chunk inventory accepted");
+        require(same_events(midi, 1), "failed chunk load changed previous result");
+    };
+    for (std::size_t position : {std::size_t{14}, between, base.size()}) {
+        for (const auto& addition : {track_a, track_b, header(1, 2, 0),
+                                     header(0, 1, 9)}) {
+            auto bytes = base;
+            bytes.insert(bytes.begin() + static_cast<std::ptrdiff_t>(position),
+                         addition.begin(), addition.end());
+            reject(bytes);
+        }
+    }
+    // A final incomplete header or body was previously ignored once
+    // the declared track count was reached.
+    const auto alien = chunk("xtra", opaque);
+    for (std::size_t length = 1; length < alien.size(); ++length) {
+        auto bytes = base;
+        bytes.insert(bytes.end(), alien.begin(),
+                     alien.begin() + static_cast<std::ptrdiff_t>(length));
+        reject(bytes);
+    }
+    // Check overlong sizes before, between and after tracks, including
+    // the largest unsigned chunk length. No allocation uses that length.
+    for (std::size_t position : {std::size_t{14}, between, base.size()}) {
+        for (std::uint32_t len : {0xFFFFFFFFu, 0x80000000u, 0x10000u}) {
+            auto bytes = base;
+            Bytes overlong = {'x', 't', 'r', 'a'};
+            put32(overlong, len);
+            bytes.insert(bytes.begin() + static_cast<std::ptrdiff_t>(position),
+                         overlong.begin(), overlong.end());
+            reject(bytes);
+        }
+    }
+    for (int count : {1, 3, 255}) {
+        auto bytes = base;
+        bytes[11] = static_cast<std::uint8_t>(count);
+        reject(bytes);
+    }
+    // Format zero must not silently accept a second track.
+    auto format_zero = header(0, 1, 0);
+    append(format_zero, track_a);
+    append(format_zero, track_b);
+    reject(format_zero);
+    std::printf("[midi] chunk inventory: 216 valid layouts, %d invalid layouts\n", rejected);
+}
+
 }  // namespace
 
 int main() {
@@ -404,9 +532,10 @@ int main() {
     test_ppqn_end_tick_and_invalid_headers(path);
     test_event_framing(path);
     test_tempo_index(path);
+    test_chunk_inventory(path);
     std::filesystem::remove(path);
     if (failures == 0) {
-        std::printf("[midi] OK - PPQN/SMPTE timing, channel framing and track ends verified\n");
+        std::printf("[midi] OK - PPQN/SMPTE timing, channel framing, chunk inventory and track ends verified\n");
     }
     return failures == 0 ? 0 : 1;
 }

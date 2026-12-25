@@ -189,6 +189,11 @@ length-delimited SysEx payloads remain opaque. The parser rejects invalid
 framing before replacing the previous successfully parsed file, following
 the [Standard MIDI Files 1.0 specification](https://midi.org/standard-midi-files),
 section “Track Chunks”.
+The reader also walks the full chunk inventory, skipping complete unknown
+chunks even after the last declared track and honouring extended header
+lengths. It rejects truncated chunk headers/bodies, a second MThd, or a
+track count that differs from the initial header. Opaque extension payloads
+are not interpreted as events or nested chunks.
 
 ```bash
 ./build/resonance-fdtd --render-midi song.mid song.wav

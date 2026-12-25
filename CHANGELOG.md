@@ -23,6 +23,13 @@ All notable changes to RESONANCE-FDTD are documented here.
 
 ### Fixed
 
+- Validate the complete SMF chunk inventory instead of stopping at the
+  declared track count. Skip complete opaque extensions before, between
+  and after tracks, including odd lengths; reject truncated chunk headers
+  and bodies, duplicate headers and extra or missing track chunks before
+  replacing the previous parsed result. Cover 216 valid layouts and 49
+  malformed inventories.
+
 - Validate all channel-event data bytes, including ignored program and
   pressure messages. Clear running status at meta and SysEx/escape
   boundaries; reject bare system statuses and invalid meta types.

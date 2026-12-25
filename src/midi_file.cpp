@@ -222,17 +222,25 @@ bool load_midi_file(const std::string& path, MidiFile& out) {
     std::vector<Tempo> tempos;
     int parsed_tracks = 0;
     std::uint64_t end_tick = 0;
-    while (data.size() - pos >= 8 && parsed_tracks < tracks) {
+    // The header counts track chunks, not the end of the file. Walk
+    // every remaining chunk, including opaque extensions after the last
+    // declared track, so truncated or extra chunks cannot go unnoticed.
+    while (pos < data.size()) {
+        if (data.size() - pos < 8) return false;
         const std::uint32_t len = be32(data, pos + 4);
         const std::size_t body = pos + 8;
         if (len > data.size() - body) return false;
         if (data[pos] == 'M' && data[pos + 1] == 'T' && data[pos + 2] == 'r' &&
             data[pos + 3] == 'k') {
+            if (parsed_tracks == tracks) return false;
             if (!parse_track(data, body, body + len, raw, raw_controls, raw_pitches,
                              tempos, end_tick)) {
                 return false;
             }
             ++parsed_tracks;
+        } else if (data[pos] == 'M' && data[pos + 1] == 'T' && data[pos + 2] == 'h' &&
+                   data[pos + 3] == 'd') {
+            return false;  // The sole header must be the first chunk.
         }
         pos = body + len;
     }
