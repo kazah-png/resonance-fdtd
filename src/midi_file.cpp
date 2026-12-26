@@ -2,8 +2,10 @@
 #include "io/midi_file.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <fstream>
 #include <iterator>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -34,7 +36,7 @@ struct RawPitch {
     double semitones = 0.0;
 };
 
-bool read_vlq(const std::vector<std::uint8_t>& data, std::size_t& pos,
+bool read_vlq(std::span<const std::uint8_t> data, std::size_t& pos,
               std::size_t end, std::uint32_t& value) {
     value = 0;
     int count = 0;
@@ -47,18 +49,61 @@ bool read_vlq(const std::vector<std::uint8_t>& data, std::size_t& pos,
     return false;
 }
 
-std::uint16_t be16(const std::vector<std::uint8_t>& data, std::size_t pos) {
+std::uint16_t be16(std::span<const std::uint8_t> data, std::size_t pos) {
     return static_cast<std::uint16_t>((data[pos] << 8) | data[pos + 1]);
 }
 
-std::uint32_t be32(const std::vector<std::uint8_t>& data, std::size_t pos) {
+std::uint32_t be32(std::span<const std::uint8_t> data, std::size_t pos) {
     return (static_cast<std::uint32_t>(data[pos]) << 24) |
            (static_cast<std::uint32_t>(data[pos + 1]) << 16) |
            (static_cast<std::uint32_t>(data[pos + 2]) << 8) |
            static_cast<std::uint32_t>(data[pos + 3]);
 }
 
-bool parse_track(const std::vector<std::uint8_t>& data, std::size_t pos,
+std::uint32_t le32(std::span<const std::uint8_t> data, std::size_t pos) {
+    return static_cast<std::uint32_t>(data[pos]) |
+           (static_cast<std::uint32_t>(data[pos + 1]) << 8) |
+           (static_cast<std::uint32_t>(data[pos + 2]) << 16) |
+           (static_cast<std::uint32_t>(data[pos + 3]) << 24);
+}
+
+bool fourcc(std::span<const std::uint8_t> data, std::size_t pos, const char* type) {
+    return pos <= data.size() && data.size() - pos >= 4 &&
+           std::equal(type, type + 4, data.begin() + static_cast<std::ptrdiff_t>(pos));
+}
+
+std::span<const std::uint8_t> smf_payload(std::span<const std::uint8_t> bytes) {
+    if (!fourcc(bytes, 0, "RIFF")) return bytes;
+    // RMID is a RIFF form with one top-level data chunk containing the
+    // complete SMF. RIFF lengths are little-endian; each odd child
+    // payload is followed by a pad byte outside the declared length.
+    if (bytes.size() < 12 || !fourcc(bytes, 8, "RMID") ||
+        le32(bytes, 4) != bytes.size() - 8) {
+        return {};
+    }
+    std::span<const std::uint8_t> payload;
+    bool found = false;
+    std::size_t pos = 12;
+    while (pos < bytes.size()) {
+        if (bytes.size() - pos < 8) return {};
+        const std::uint32_t length = le32(bytes, pos + 4);
+        const std::size_t body = pos + 8;
+        if (length > bytes.size() - body) return {};
+        const std::size_t end = body + length;
+        if (fourcc(bytes, pos, "data")) {
+            if (found) return {};
+            found = true;
+            payload = bytes.subspan(body, length);
+        }
+        // Keep unknown chunks opaque (including nested LIST/DLS data);
+        // validate their entire extent and padding before parsing the SMF.
+        if ((length & 1u) != 0u && end == bytes.size()) return {};
+        pos = end + (length & 1u);
+    }
+    return found ? payload : std::span<const std::uint8_t>{};
+}
+
+bool parse_track(std::span<const std::uint8_t> data, std::size_t pos,
                  std::size_t end, std::vector<RawNote>& notes,
                  std::vector<RawControl>& controls, std::vector<RawPitch>& pitches,
                  std::vector<Tempo>& tempos, std::uint64_t& end_tick) {
@@ -182,8 +227,9 @@ double seconds_at(std::uint64_t tick, const MidiFile& timing,
 bool load_midi_file(const std::string& path, MidiFile& out) {
     std::ifstream file(path, std::ios::binary);
     if (!file) return false;
-    const std::vector<std::uint8_t> data((std::istreambuf_iterator<char>(file)),
-                                         std::istreambuf_iterator<char>());
+    const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(file)),
+                                          std::istreambuf_iterator<char>());
+    const auto data = smf_payload(bytes);
     if (data.size() < 14) return false;
     if (data[0] != 'M' || data[1] != 'T' || data[2] != 'h' || data[3] != 'd') {
         return false;

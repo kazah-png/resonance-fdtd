@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Standard MIDI File (SMF) reader: PPQN/SMPTE timing + channel events.
+// Standard MIDI File (SMF/RMID) reader: PPQN/SMPTE timing + channel events.
 #pragma once
 
 #include <cstdint>
@@ -40,6 +40,7 @@ struct MidiFile {
 // Returns false on malformed files or unsupported formats (only 0/1).
 // PPQN tempo changes are indexed once; SMPTE ignores tempo events.
 // Validate the complete chunk inventory; skip complete unknown chunks.
+// Accept a RIFF RMID form with exactly one top-level data chunk containing SMF.
 // Running status is local to channel-event sequences; meta/SysEx clears it.
 // The output is replaced only after successful parsing.
 bool load_midi_file(const std::string& path, MidiFile& out);

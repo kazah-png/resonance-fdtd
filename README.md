@@ -194,6 +194,17 @@ chunks even after the last declared track and honouring extended header
 lengths. It rejects truncated chunk headers/bodies, a second MThd, or a
 track count that differs from the initial header. Opaque extension payloads
 are not interpreted as events or nested chunks.
+The same reader accepts legacy
+[RIFF RMID](https://learn.microsoft.com/en-us/windows/win32/multimedia/media-control-interface--mci)
+containers by content, not filename: an exact RIFF length and RMID form,
+one top-level `data` chunk containing the SMF, complete little-endian
+child lengths, and the alignment byte after every odd-sized RIFF child.
+Only the declared data bytes enter the existing SMF parser; other
+RIFF chunks (including embedded instrument data) remain opaque.
+Duplicate or missing data, short child headers/bodies/padding and
+trailing bytes outside the declared RIFF size are rejected before the
+previous result is replaced. This is read-only import, not a DLS reader
+or a change to the synthesizer.
 
 ```bash
 ./build/resonance-fdtd --render-midi song.mid song.wav

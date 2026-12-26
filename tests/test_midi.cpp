@@ -447,6 +447,171 @@ void test_chunk_inventory(const std::filesystem::path& path) {
     std::printf("[midi] chunk inventory: 216 valid layouts, %d invalid layouts\n", rejected);
 }
 
+// RIFF lengths are little-endian and alignment belongs to the wrapper,
+// not the embedded big-endian SMF. These fixtures contain only timing,
+// controller and pitch metadata (no musical note events).
+void put_le32(std::vector<std::uint8_t>& bytes, std::uint32_t value) {
+    for (unsigned shift : {0u, 8u, 16u, 24u}) {
+        bytes.push_back(static_cast<std::uint8_t>(value >> shift));
+    }
+}
+
+using RiffBytes = std::vector<std::uint8_t>;
+
+void set_riff_size(RiffBytes& bytes) {
+    RiffBytes size;
+    put_le32(size, static_cast<std::uint32_t>(bytes.size() - 8));
+    for (std::size_t i = 0; i < size.size(); ++i) bytes[4+i] = size[i];
+}
+
+RiffBytes riff_chunk(const char* type, const RiffBytes& payload) {
+    RiffBytes result;
+    result.insert(result.end(), type, type+4);
+    put_le32(result, static_cast<std::uint32_t>(payload.size()));
+    result.insert(result.end(), payload.begin(), payload.end());
+    if (payload.size() % 2 != 0) result.push_back(0);
+    return result;
+}
+
+RiffBytes rmid(const std::vector<RiffBytes>& chunks) {
+    RiffBytes body = {'R','M','I','D'};
+    for (const auto& chunk : chunks) body.insert(body.end(), chunk.begin(), chunk.end());
+    RiffBytes outer = {'R','I','F','F'};
+    put_le32(outer, static_cast<std::uint32_t>(body.size()));
+    outer.insert(outer.end(), body.begin(), body.end());
+    return outer;
+}
+
+bool same_metadata(const resonance::MidiFile& a, const resonance::MidiFile& b) {
+    if (a.format != b.format || a.ticks_per_quarter != b.ticks_per_quarter ||
+        a.ticks_per_frame != b.ticks_per_frame ||
+        a.smpte_frames_per_second != b.smpte_frames_per_second ||
+        a.duration != b.duration || !a.notes.empty() || !b.notes.empty() ||
+        a.controls.size() != b.controls.size() || a.pitch_bends.size() != b.pitch_bends.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.controls.size(); ++i) {
+        const auto& x = a.controls[i];
+        const auto& y = b.controls[i];
+        if (x.time != y.time || x.controller != y.controller || x.value != y.value) return false;
+    }
+    for (std::size_t i = 0; i < a.pitch_bends.size(); ++i) {
+        const auto& x = a.pitch_bends[i];
+        const auto& y = b.pitch_bends[i];
+        if (x.time != y.time || x.semitones != y.semitones) return false;
+    }
+    return true;
+}
+
+void test_rmid(const std::filesystem::path& path) {
+    using namespace resonance;
+    int accepted = 0, rejected = 0;
+    for (std::uint16_t format : {std::uint16_t{0},std::uint16_t{1}}) {
+        for (std::uint16_t division : {std::uint16_t{480},std::uint16_t{0xe764}}) {
+            for (std::uint8_t length : {std::uint8_t{0},std::uint8_t{1}}) {
+                RiffBytes metadata;
+                append_tempo(metadata, 0, 1000000);
+                metadata.insert(metadata.end(), {0,0xff,0x7f,length});
+                if (length != 0) metadata.push_back(0xab);
+                metadata.insert(metadata.end(), {0x83,0x60,0xb0,1,37,0,0xe0,0,0x60,
+                                                  0x83,0x60,0xff,0x2f,0});
+                std::vector<RiffBytes> tracks = {metadata};
+                if (format == 1) tracks.push_back({0x87,0x40,0xff,0x2f,0});
+                const auto smf = make_smf(format, division, tracks);
+                MidiFile reference;
+                require(load_bytes(path, smf, reference), "bare metadata SMF rejected");
+                require(reference.notes.empty() && reference.controls.size() == 1 &&
+                            reference.pitch_bends.size() == 1, "RMID reference metadata count");
+                for (std::size_t n : {0u,1u,7u,8u,17u,257u}) {
+                    RiffBytes opaque(n,0xa5);
+                    // A misleading data marker is not a top-level chunk.
+                    if (n >= 8) {
+                        opaque[0]='d';opaque[1]='a';opaque[2]='t';opaque[3]='a';
+                    }
+                    const auto alien = riff_chunk("JUNK",opaque);
+                    const auto data = riff_chunk("data",smf);
+                    for (int mask=0;mask<4;++mask) {
+                        std::vector<RiffBytes> chunks;
+                        if ((mask&1)!=0) chunks.push_back(alien);
+                        chunks.push_back(data);
+                        if ((mask&2)!=0) chunks.push_back(alien);
+                        MidiFile parsed;
+                        ++accepted;
+                        require(load_bytes(path,rmid(chunks),parsed), "valid RMID rejected");
+                        require(same_metadata(reference,parsed), "RMID changed embedded SMF metadata");
+                    }
+                }
+            }
+        }
+    }
+
+    const auto smf = make_smf(0,480,{{0,0xb0,1,41,0,0xe0,0,0x20,0x7f,0xff,0x2f,0}});
+    const auto data = riff_chunk("data",smf);
+    const auto junk = riff_chunk("LIST",{'I','N','F','O',1,2,3});
+    const auto valid = rmid({junk,data,junk});
+    MidiFile baseline, parsed;
+    require(load_bytes(path,smf,baseline), "restore bare RMID sentinel");
+    parsed=baseline;
+    const auto reject = [&](RiffBytes bytes) {
+        ++rejected;
+        parsed=baseline;
+        require(!load_bytes(path,bytes,parsed), "malformed RMID accepted");
+        require(same_metadata(baseline,parsed), "failed RMID replaced previous result");
+    };
+    require(load_bytes(path,valid,parsed), "canonical RMID rejected");
+    require(same_metadata(baseline,parsed), "canonical RMID differs");
+    for (std::size_t n=0;n<valid.size();++n) {
+        RiffBytes prefix(valid.begin(),valid.begin()+static_cast<std::ptrdiff_t>(n));
+        reject(prefix);
+        // Keep the outer length consistent, so inner header, body and pad
+        // validation are independently exercised instead of failing early.
+        if (n>=12 && n%2==0) {
+            set_riff_size(prefix);
+            // These are complete chunk inventories with a single data chunk.
+            if (n!=12+junk.size()+data.size()) reject(prefix);
+        }
+    }
+    for (auto bytes : {rmid({}),rmid({junk}),rmid({data,data}),rmid({data,junk,data}),
+                       rmid({riff_chunk("data",{})}),
+                       rmid({riff_chunk("data",{'M','T','h','d'})}),
+                       rmid({riff_chunk("data",valid)}),
+                       rmid({riff_chunk("LIST",data)})}) {
+        reject(bytes);
+    }
+    auto bad_form=valid;bad_form[8]='W';bad_form[9]='A';bad_form[10]='V';bad_form[11]='E';
+    reject(bad_form);
+    auto bad_magic=valid;bad_magic[3]='X';reject(bad_magic);
+    for (std::uint32_t value : {0u,3u,0x80000000u,0xffffffffu}) {
+        auto wrong=valid;RiffBytes size;put_le32(size,value);
+        for (std::size_t i=0;i<4;++i) wrong[4+i]=size[i];
+        reject(wrong);
+    }
+    for (std::size_t offset : {std::size_t{16},12+junk.size()+4,12+junk.size()+data.size()+4}) {
+        for (std::uint32_t len : {0x10000u,0x80000000u,0xffffffffu}) {
+            auto wrong=valid;RiffBytes size;put_le32(size,len);
+            for (std::size_t i=0;i<4;++i) wrong[offset+i]=size[i];
+            reject(wrong);
+        }
+    }
+    auto tail=valid;tail.push_back(0);reject(tail);
+    auto missing_pad=valid;
+    missing_pad.pop_back();set_riff_size(missing_pad);reject(missing_pad);
+    auto embedded_extra=smf;embedded_extra.push_back(0);
+    reject(rmid({riff_chunk("data",embedded_extra)}));
+    // The data chunk itself can be odd-sized. Its RIFF pad must not
+    // be handed to the SMF parser or silently omitted at EOF.
+    const auto odd_smf = make_smf(0,480,{{0,0xff,0x7f,1,0xab,0,0xff,0x2f,0}});
+    require(odd_smf.size()%2==1,"odd SMF fixture should have a pad");
+    auto odd_wrapper = rmid({riff_chunk("data",odd_smf)});
+    MidiFile odd_reference;
+    require(load_bytes(path,odd_smf,odd_reference),"odd bare SMF rejected");
+    require(load_bytes(path,odd_wrapper,parsed),"odd padded RMID rejected");
+    require(same_metadata(odd_reference,parsed),"pad changed odd SMF metadata");
+    ++accepted;
+    odd_wrapper.pop_back();set_riff_size(odd_wrapper);reject(odd_wrapper);
+    std::printf("[midi] RMID wrapper: %d valid layouts, %d invalid layouts\n",accepted,rejected);
+}
+
 }  // namespace
 
 int main() {
@@ -533,9 +698,10 @@ int main() {
     test_event_framing(path);
     test_tempo_index(path);
     test_chunk_inventory(path);
+    test_rmid(path);
     std::filesystem::remove(path);
     if (failures == 0) {
-        std::printf("[midi] OK - PPQN/SMPTE timing, channel framing, chunk inventory and track ends verified\n");
+        std::printf("[midi] OK - PPQN/SMPTE timing, channel framing, SMF/RMID chunk inventory and track ends verified\n");
     }
     return failures == 0 ? 0 : 1;
 }

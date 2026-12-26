@@ -8,6 +8,12 @@ All notable changes to RESONANCE-FDTD are documented here.
 
 - SMF format 0/1 SMPTE timing (24/25/29.97/30 fps) alongside PPQN tempo maps.
 - Test coverage for every frame-rate code and format 1 tempo/track duration.
+- Import legacy RIFF RMID wrappers around one complete SMF data chunk.
+  Validate the entire little-endian wrapper, including odd-size child
+  padding and duplicate/missing data; parse the embedded bytes through
+  the existing reader without a copy. 193 valid and 149 malformed
+  wrapper fixtures compare timing/controller metadata and preserve the
+  previous result on failure. Other RIFF chunks remain opaque.
 
 ### Changed
 
