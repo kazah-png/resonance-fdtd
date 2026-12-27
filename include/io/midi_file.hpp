@@ -37,7 +37,8 @@ struct MidiFile {
     int ticks_per_frame = 0;
 };
 
-// Returns false on malformed files or unsupported formats (only 0/1).
+// Returns false on unreadable/non-regular paths, malformed files or unsupported formats (only 0/1).
+// The caller must keep the input file and path stable during import.
 // PPQN tempo changes are indexed once; SMPTE ignores tempo events.
 // Validate the complete chunk inventory; skip complete unknown chunks.
 // Accept a RIFF RMID form with exactly one top-level data chunk containing SMF.

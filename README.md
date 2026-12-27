@@ -205,6 +205,10 @@ Duplicate or missing data, short child headers/bodies/padding and
 trailing bytes outside the declared RIFF size are rejected before the
 previous result is replaced. This is read-only import, not a DLS reader
 or a change to the synthesizer.
+The reader checks regular-file paths (including links to regular files),
+rejects embedded NULs and distinguishes failed reads from clean EOF.
+Failed reads leave the previous result intact. The file and path must
+remain stable during import; the loader does not lock or snapshot them.
 
 ```bash
 ./build/resonance-fdtd --render-midi song.mid song.wav

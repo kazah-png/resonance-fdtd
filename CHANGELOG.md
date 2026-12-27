@@ -29,6 +29,12 @@ All notable changes to RESONANCE-FDTD are documented here.
 
 ### Fixed
 
+- Make MIDI import return false for non-regular paths, embedded NULs
+  and stream read errors rather than throwing or parsing a truncated
+  prefix. Read in checked 16 KiB blocks until clean EOF. Directory and
+  NUL-path regressions plus seven complete/truncated boundary pairs
+  preserve previous metadata on failure; stable inputs remain required.
+
 - Validate the complete SMF chunk inventory instead of stopping at the
   declared track count. Skip complete opaque extensions before, between
   and after tracks, including odd lengths; reject truncated chunk headers

@@ -612,6 +612,44 @@ void test_rmid(const std::filesystem::path& path) {
     std::printf("[midi] RMID wrapper: %d valid layouts, %d invalid layouts\n",accepted,rejected);
 }
 
+void test_file_reads(const std::filesystem::path& path) {
+    using namespace resonance;
+    const auto base = make_smf(0,480,{{0,0xb0,1,42,0,0xff,0x2f,0}});
+    MidiFile reference, parsed;
+    require(load_bytes(path,base,reference),"file read reference");
+    parsed = reference;
+    auto reject = [&](const std::string& filename) {
+        try {
+            require(!load_midi_file(filename,parsed),"invalid input path accepted");
+        } catch (const std::ios_base::failure&) {
+            require(false,"input read error escaped as an exception");
+        }
+        require(same_metadata(reference,parsed),"read failure changed previous result");
+    };
+    reject(path.parent_path().string());
+    reject(path.string()+std::string("\0ignored",8));
+    reject(path.string()+".missing");
+
+    // Complete opaque chunks can cross the read buffer boundary; only
+    // clean EOF is accepted, including an exact multiple of the buffer.
+    int accepted = 0;
+    for (std::size_t size : {16383u,16384u,16385u,32767u,32768u,32769u,131072u}) {
+        auto bytes = base;
+        bytes.insert(bytes.end(),{'x','t','r','a'});
+        put32(bytes,static_cast<std::uint32_t>(size-bytes.size()-4));
+        bytes.resize(size,0xff);
+        require(load_bytes(path,bytes,parsed),"complete multi-buffer file rejected");
+        require(same_metadata(reference,parsed),"multi-buffer read changed metadata");
+        ++accepted;
+        bytes.pop_back();
+        require(!load_bytes(path,bytes,parsed),"truncated multi-buffer file accepted");
+        require(same_metadata(reference,parsed),"truncated read changed previous result");
+    }
+    require(!load_bytes(path,{},parsed),"empty file accepted");
+    require(same_metadata(reference,parsed),"empty read changed previous result");
+    std::printf("[midi] file reads: %d complete and truncated buffer-boundary pairs\n",accepted);
+}
+
 }  // namespace
 
 int main() {
@@ -699,6 +737,7 @@ int main() {
     test_tempo_index(path);
     test_chunk_inventory(path);
     test_rmid(path);
+    test_file_reads(path);
     std::filesystem::remove(path);
     if (failures == 0) {
         std::printf("[midi] OK - PPQN/SMPTE timing, channel framing, SMF/RMID chunk inventory and track ends verified\n");

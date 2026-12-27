@@ -2,7 +2,9 @@
 #include "io/midi_file.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <span>
@@ -225,10 +227,24 @@ double seconds_at(std::uint64_t tick, const MidiFile& timing,
 }  // namespace
 
 bool load_midi_file(const std::string& path, MidiFile& out) {
+    // Reject ambiguous C-string paths and non-regular inputs before opening.
+    // The caller must keep the file and path stable during import.
+    if (path.find('\0') != std::string::npos) return false;
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(path, error) || error) return false;
     std::ifstream file(path, std::ios::binary);
     if (!file) return false;
-    const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(file)),
-                                          std::istreambuf_iterator<char>());
+    std::vector<std::uint8_t> bytes;
+    std::array<std::uint8_t, 16384> buffer{};
+    // Use the stream's checked read path rather than streambuf iterators:
+    // a low-level I/O failure is not an ordinary end of file.
+    for (;;) {
+        file.read(reinterpret_cast<char*>(buffer.data()),
+                  static_cast<std::streamsize>(buffer.size()));
+        if (file.bad() || (file.fail() && !file.eof())) return false;
+        bytes.insert(bytes.end(), buffer.begin(), buffer.begin() + file.gcount());
+        if (file.eof()) break;
+    }
     const auto data = smf_payload(bytes);
     if (data.size() < 14) return false;
     if (data[0] != 'M' || data[1] != 'T' || data[2] != 'h' || data[3] != 'd') {
