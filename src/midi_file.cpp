@@ -245,6 +245,10 @@ bool load_midi_file(const std::string& path, MidiFile& out) {
         bytes.insert(bytes.end(), buffer.begin(), buffer.begin() + file.gcount());
         if (file.eof()) break;
     }
+    return parse_midi_bytes(bytes, out);
+}
+
+bool parse_midi_bytes(std::span<const std::uint8_t> bytes, MidiFile& out) {
     const auto data = smf_payload(bytes);
     if (data.size() < 14) return false;
     if (data[0] != 'M' || data[1] != 'T' || data[2] != 'h' || data[3] != 'd') {

@@ -209,6 +209,12 @@ The reader checks regular-file paths (including links to regular files),
 rejects embedded NULs and distinguishes failed reads from clean EOF.
 Failed reads leave the previous result intact. The file and path must
 remain stable during import; the loader does not lock or snapshot them.
+Embedding code that already owns SMF/RMID bytes can instead call
+`resonance::parse_midi_bytes(std::span<const std::uint8_t>, MidiFile&)`
+from `io/midi_file.hpp`. It parses exactly that immutable span (including
+unaligned subspans), uses the same validation as the file loader, does
+not access the filesystem or retain any references to the input, and
+replaces the output only on successful parsing.
 
 ```bash
 ./build/resonance-fdtd --render-midi song.mid song.wav

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Standard MIDI File parser checks: header, tempo map, note pairing, duration.
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <span>
 #include <vector>
 
 #include "io/midi_file.hpp"
@@ -612,6 +614,87 @@ void test_rmid(const std::filesystem::path& path) {
     std::printf("[midi] RMID wrapper: %d valid layouts, %d invalid layouts\n",accepted,rejected);
 }
 
+void test_memory_spans(const std::filesystem::path& path) {
+    using namespace resonance;
+    int accepted = 0, rejected = 0;
+    for (std::uint16_t format : {std::uint16_t{0},std::uint16_t{1}}) {
+        for (std::uint16_t division : {std::uint16_t{480},std::uint16_t{0xe364}}) {
+            RiffBytes metadata;
+            append_tempo(metadata, 0, 1000000);
+            metadata.insert(metadata.end(), {0x83,0x60,0xb0,1,37,0,0xe0,0,0x60,
+                                              0,0xff,0x7f,1,0xab,
+                                              0x83,0x60,0xff,0x2f,0});
+            std::vector<RiffBytes> tracks = {metadata};
+            if (format == 1) tracks.push_back({0x8b,0x20,0xff,0x2f,0});
+            const auto smf = make_smf(format, division, tracks);
+            const auto junk = riff_chunk("JUNK",{0x80,0xff,0});
+            const auto wrapper = rmid({junk,riff_chunk("data",smf),junk});
+            MidiFile reference;
+            require(load_bytes(path,smf,reference), "file reference for byte-span import");
+            const double seconds_per_tick = division == 480
+                ? 1.0/480.0 : 1001.0/3000000.0;
+            require(reference.notes.empty() && reference.controls.size() == 1 &&
+                        reference.pitch_bends.size() == 1, "span reference event counts");
+            require(std::abs(reference.duration-(format == 1 ? 1440 : 960)*
+                                                 seconds_per_tick)<1e-10,
+                    "span reference duration");
+            if (reference.controls.size() == 1 && reference.pitch_bends.size() == 1) {
+                require(reference.controls[0].controller == 1 &&
+                            reference.controls[0].value == 37 &&
+                            std::abs(reference.controls[0].time-480*seconds_per_tick)<1e-10,
+                        "span reference controller");
+                require(reference.pitch_bends[0].semitones == 1.0 &&
+                            std::abs(reference.pitch_bends[0].time-480*seconds_per_tick)<1e-10,
+                        "span reference bend");
+            }
+            for (const auto& fixture : {smf,wrapper}) {
+                for (std::size_t offset : {0u,1u,7u,15u,31u}) {
+                    RiffBytes storage(offset,0xa5);
+                    storage.insert(storage.end(),fixture.begin(),fixture.end());
+                    storage.insert(storage.end(),9,0xff);
+                    const std::span<const std::uint8_t> bounded(storage.data()+offset,fixture.size());
+                    const auto before = storage;
+                    MidiFile parsed;
+                    parsed.notes.push_back({1.0,12,34,true});
+                    parsed.duration = 17.0;
+                    require(parse_midi_bytes(bounded,parsed), "unaligned bounded span rejected");
+                    require(same_metadata(reference,parsed), "span and file metadata differ");
+                    require(storage == before, "parser modified input storage");
+                    ++accepted;
+                    // Every proper prefix is missing part of the only SMF
+                    // or declared RIFF inventory. Full bytes still exist
+                    // in the backing allocation outside the supplied span.
+                    for (std::size_t n=0;n<bounded.size();++n) {
+                        require(!parse_midi_bytes(bounded.first(n),parsed),
+                                "prefix read outside the supplied span");
+                        require(same_metadata(reference,parsed), "failed span replaced output");
+                        ++rejected;
+                    }
+                    // Suffix bytes supplied explicitly are part of the
+                    // parse and cannot be ignored as backing capacity.
+                    for (std::size_t n=1;n<=9;++n) {
+                        require(!parse_midi_bytes(
+                                    std::span<const std::uint8_t>(storage).subspan(offset,fixture.size()+n),
+                                    parsed), "explicit trailing span data accepted");
+                        require(same_metadata(reference,parsed), "trailing span changed output");
+                        ++rejected;
+                    }
+                    std::fill(storage.begin(),storage.end(),0);
+                    require(same_metadata(reference,parsed), "output borrowed input storage");
+                }
+            }
+        }
+    }
+    MidiFile sentinel;
+    sentinel.duration = 17.0;
+    sentinel.notes.push_back({1.0,12,34,true});
+    require(!parse_midi_bytes({},sentinel), "null empty span accepted");
+    require(sentinel.duration == 17.0 && sentinel.notes.size() == 1 &&
+                sentinel.notes.front().note == 12, "empty span replaced sentinel");
+    ++rejected;
+    std::printf("[midi] direct spans: %d valid, %d invalid bounded inputs\n",accepted,rejected);
+}
+
 void test_file_reads(const std::filesystem::path& path) {
     using namespace resonance;
     const auto base = make_smf(0,480,{{0,0xb0,1,42,0,0xff,0x2f,0}});
@@ -738,6 +821,7 @@ int main() {
     test_chunk_inventory(path);
     test_rmid(path);
     test_file_reads(path);
+    test_memory_spans(path);
     std::filesystem::remove(path);
     if (failures == 0) {
         std::printf("[midi] OK - PPQN/SMPTE timing, channel framing, SMF/RMID chunk inventory and track ends verified\n");

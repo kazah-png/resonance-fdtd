@@ -6,6 +6,14 @@ All notable changes to RESONANCE-FDTD are documented here.
 
 ### Added
 
+- Expose `parse_midi_bytes` for callers holding SMF/RMID bytes in memory.
+  The checked file reader delegates to this same bounded parser; an
+  exact read-only span needs no file access, payload copy or retained
+  input reference. Forty unaligned/bounded valid views and 3,431 malformed
+  views (including prefixes with complete bytes still in their backing
+  allocation) verify complete metadata, transactional output and input
+  ownership without rendering.
+
 - SMF format 0/1 SMPTE timing (24/25/29.97/30 fps) alongside PPQN tempo maps.
 - Test coverage for every frame-rate code and format 1 tempo/track duration.
 - Import legacy RIFF RMID wrappers around one complete SMF data chunk.

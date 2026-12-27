@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -37,13 +38,19 @@ struct MidiFile {
     int ticks_per_frame = 0;
 };
 
-// Returns false on unreadable/non-regular paths, malformed files or unsupported formats (only 0/1).
-// The caller must keep the input file and path stable during import.
+// Parse exactly the supplied read-only bytes; no file access or borrowed output.
+// Returns false on malformed data or unsupported formats (only 0/1).
+// The caller must keep the supplied byte span stable during the call.
 // PPQN tempo changes are indexed once; SMPTE ignores tempo events.
 // Validate the complete chunk inventory; skip complete unknown chunks.
 // Accept a RIFF RMID form with exactly one top-level data chunk containing SMF.
 // Running status is local to channel-event sequences; meta/SysEx clears it.
 // The output is replaced only after successful parsing.
+bool parse_midi_bytes(std::span<const std::uint8_t> bytes, MidiFile& out);
+
+// Read a regular file and delegate to parse_midi_bytes after clean EOF.
+// The caller must keep the input file and path stable during import.
+// Returns false on unreadable paths, read errors or invalid data; out is unchanged.
 bool load_midi_file(const std::string& path, MidiFile& out);
 
 }  // namespace resonance
