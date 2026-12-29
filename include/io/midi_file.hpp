@@ -48,8 +48,9 @@ struct MidiFile {
 // The output is replaced only after successful parsing.
 bool parse_midi_bytes(std::span<const std::uint8_t> bytes, MidiFile& out);
 
-// Read a regular file and delegate to parse_midi_bytes after clean EOF.
-// The caller must keep the input file and path stable during import.
+// Read the observed extent of one opened regular file, require clean EOF and
+// check handle metadata before delegating to parse_midi_bytes.
+// These checks are best effort; the caller must keep the file and path stable.
 // Returns false on unreadable paths, read errors or invalid data; out is unchanged.
 bool load_midi_file(const std::string& path, MidiFile& out);
 

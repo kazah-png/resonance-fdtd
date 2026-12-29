@@ -1,15 +1,26 @@
 // SPDX-License-Identifier: MIT
 #include "io/midi_file.hpp"
+#include "midi_read.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <span>
 #include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace resonance {
 namespace {
@@ -224,26 +235,105 @@ double seconds_at(std::uint64_t tick, const MidiFile& timing,
                                                previous.us_per_quarter, tpq);
 }
 
+#ifdef _WIN32
+struct MidiInputHandle {
+    HANDLE value;
+    ~MidiInputHandle() { if (value != INVALID_HANDLE_VALUE) CloseHandle(value); }
+    bool close() {
+        const HANDLE handle = std::exchange(value, INVALID_HANDLE_VALUE);
+        return CloseHandle(handle) != 0;
+    }
+};
+
+bool read_regular_file(const std::filesystem::path& path,
+                       std::vector<std::uint8_t>& bytes) {
+    MidiInputHandle file{CreateFileW(path.c_str(), GENERIC_READ,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr)};
+    if (file.value == INVALID_HANDLE_VALUE || GetFileType(file.value) != FILE_TYPE_DISK) return false;
+    BY_HANDLE_FILE_INFORMATION before{}, after{};
+    if (!GetFileInformationByHandle(file.value, &before) ||
+        (before.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    const auto size = (static_cast<std::uint64_t>(before.nFileSizeHigh) << 32) |
+                       before.nFileSizeLow;
+    const bool read = detail::read_observed_bytes(size, [&](std::uint8_t* dst, std::size_t count)
+        -> std::ptrdiff_t {
+        DWORD got = 0;
+        if (!ReadFile(file.value, dst, static_cast<DWORD>(count), &got, nullptr)) return -1;
+        return static_cast<std::ptrdiff_t>(got);
+    }, bytes);
+    if (!read || !GetFileInformationByHandle(file.value, &after) ||
+        before.dwFileAttributes != after.dwFileAttributes ||
+        before.dwVolumeSerialNumber != after.dwVolumeSerialNumber ||
+        before.nFileIndexHigh != after.nFileIndexHigh || before.nFileIndexLow != after.nFileIndexLow ||
+        before.nFileSizeHigh != after.nFileSizeHigh || before.nFileSizeLow != after.nFileSizeLow ||
+        CompareFileTime(&before.ftLastWriteTime, &after.ftLastWriteTime) != 0) return false;
+    return file.close();
+}
+#else
+struct MidiInputHandle {
+    int value;
+    ~MidiInputHandle() { if (value >= 0) ::close(value); }
+    bool close() {
+        const int fd = std::exchange(value, -1);
+        // Never retry close after EINTR: the descriptor may already be gone.
+        return ::close(fd) == 0;
+    }
+};
+
+bool same_observation(const struct stat& a, const struct stat& b) {
+#ifdef __APPLE__
+    const auto am = a.st_mtimespec, bm = b.st_mtimespec;
+    const auto ac = a.st_ctimespec, bc = b.st_ctimespec;
+#else
+    const auto am = a.st_mtim, bm = b.st_mtim;
+    const auto ac = a.st_ctim, bc = b.st_ctim;
+#endif
+    return a.st_dev == b.st_dev && a.st_ino == b.st_ino &&
+           a.st_mode == b.st_mode && a.st_size == b.st_size &&
+           am.tv_sec == bm.tv_sec && am.tv_nsec == bm.tv_nsec &&
+           ac.tv_sec == bc.tv_sec && ac.tv_nsec == bc.tv_nsec;
+}
+
+bool read_regular_file(const std::filesystem::path& path,
+                       std::vector<std::uint8_t>& bytes) {
+    // O_NONBLOCK prevents a path replaced by a FIFO from waiting for a
+    // writer before fstat can reject it. For ordinary files it is inert.
+    int flags = O_RDONLY | O_NONBLOCK;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    MidiInputHandle file{::open(path.c_str(), flags)};
+    if (file.value < 0) return false;
+    struct stat before{}, after{};
+    if (::fstat(file.value, &before) != 0 || !S_ISREG(before.st_mode) ||
+        before.st_size <= 0) return false;
+    const bool read = detail::read_observed_bytes(static_cast<std::uintmax_t>(before.st_size),
+        [&](std::uint8_t* dst, std::size_t count) -> std::ptrdiff_t {
+        ssize_t got;
+        do { got = ::read(file.value, dst, count); } while (got < 0 && errno == EINTR);
+        return static_cast<std::ptrdiff_t>(got);
+    }, bytes);
+    if (!read || ::fstat(file.value, &after) != 0 || !same_observation(before, after)) return false;
+    return file.close();
+}
+#endif
+
 }  // namespace
 
 bool load_midi_file(const std::string& path, MidiFile& out) {
-    // Reject ambiguous C-string paths and non-regular inputs before opening.
-    // The caller must keep the file and path stable during import.
+    // Keep links to regular files supported, but reject known special
+    // entries before opening. The opened handle supplies the authoritative
+    // kind and extent; metadata checks are best effort, not a file lock.
     if (path.find('\0') != std::string::npos) return false;
-    std::error_code error;
-    if (!std::filesystem::is_regular_file(path, error) || error) return false;
-    std::ifstream file(path, std::ios::binary);
-    if (!file) return false;
     std::vector<std::uint8_t> bytes;
-    std::array<std::uint8_t, 16384> buffer{};
-    // Use the stream's checked read path rather than streambuf iterators:
-    // a low-level I/O failure is not an ordinary end of file.
-    for (;;) {
-        file.read(reinterpret_cast<char*>(buffer.data()),
-                  static_cast<std::streamsize>(buffer.size()));
-        if (file.bad() || (file.fail() && !file.eof())) return false;
-        bytes.insert(bytes.end(), buffer.begin(), buffer.begin() + file.gcount());
-        if (file.eof()) break;
+    try {
+        const std::filesystem::path source(path);
+        std::error_code error;
+        if (!std::filesystem::is_regular_file(source, error) || error ||
+            !read_regular_file(source, bytes)) return false;
+    } catch (const std::filesystem::filesystem_error&) {
+        return false;
     }
     return parse_midi_bytes(bytes, out);
 }

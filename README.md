@@ -205,10 +205,16 @@ Duplicate or missing data, short child headers/bodies/padding and
 trailing bytes outside the declared RIFF size are rejected before the
 previous result is replaced. This is read-only import, not a DLS reader
 or a change to the synthesizer.
-The reader checks regular-file paths (including links to regular files),
-rejects embedded NULs and distinguishes failed reads from clean EOF.
-Failed reads leave the previous result intact. The file and path must
-remain stable during import; the loader does not lock or snapshot them.
+The reader checks regular-file paths (including links to regular files)
+and rejects embedded NULs. It validates the opened handle itself and
+reads only its initially observed extent, accepting short positive
+reads and requiring a clean one-byte EOF probe. On POSIX, the descriptor
+is opened nonblocking so a replaced FIFO cannot stall before the kind
+check; Windows uses a checked disk handle. Size and handle metadata are
+compared before and after the read, and the handle is closed before
+parsing. Failed reads leave the previous result intact. These are
+best-effort checks of the opened object, not a file lock or an atomic
+snapshot: the input file and path must still remain stable.
 Embedding code that already owns SMF/RMID bytes can instead call
 `resonance::parse_midi_bytes(std::span<const std::uint8_t>, MidiFile&)`
 from `io/midi_file.hpp`. It parses exactly that immutable span (including

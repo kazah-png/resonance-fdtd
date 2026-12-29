@@ -7,10 +7,15 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <span>
 #include <vector>
 
 #include "io/midi_file.hpp"
+#include "../src/midi_read.hpp"
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 namespace {
 
@@ -733,6 +738,112 @@ void test_file_reads(const std::filesystem::path& path) {
     std::printf("[midi] file reads: %d complete and truncated buffer-boundary pairs\n",accepted);
 }
 
+void test_observed_reads() {
+    using resonance::detail::read_observed_bytes;
+    const std::vector<std::uint8_t> sentinel{0x42, 0x17, 0x9a};
+    // Opaque byte buffers only. No generated note sequences or rendering.
+    for (std::size_t length : {1u, 16383u, 16384u, 16385u, 32768u, 65537u}) {
+        std::vector<std::uint8_t> input(length);
+        for (std::size_t i = 0; i < length; ++i) {
+            input[i] = static_cast<std::uint8_t>((i * 73u + 19u) & 255u);
+        }
+        for (std::size_t maximum : {1u, 37u, 16384u}) {
+            std::size_t pos = 0;
+            int eof_probes = 0;
+            auto output = sentinel;
+            require(read_observed_bytes(length, [&](std::uint8_t* dst, std::size_t request)
+                -> std::ptrdiff_t {
+                require(request <= 16384u, "oversized read request");
+                if (pos == length) {
+                    require(request == 1, "EOF probe not limited to one byte");
+                    ++eof_probes;
+                    return 0;
+                }
+                require(request <= length - pos, "read exceeds observed extent");
+                const auto count = std::min({maximum, request, length-pos});
+                std::copy_n(input.data()+pos,count,dst);
+                pos += count;
+                return static_cast<std::ptrdiff_t>(count);
+            },output), "short positive reads rejected");
+            require(output == input && eof_probes == 1, "read data or EOF probe differs");
+        }
+    }
+
+    // Every failure leaves the previously accepted bytes untouched, even
+    // when the original extent was filled before the extra-byte probe.
+    for (int mode = 0; mode < 6; ++mode) {
+        auto output = sentinel;
+        int reads = 0;
+        require(!read_observed_bytes(32768, [&](std::uint8_t* dst, std::size_t request)
+            -> std::ptrdiff_t {
+            ++reads;
+            if (mode == 0) return 0;                    // early EOF
+            if (mode == 1 && reads == 2) return -1;     // late read error
+            if (mode == 2 && reads == 2) return 0;      // truncated observed file
+            if (mode == 3 && reads == 3) return 1;      // growth past the initial extent
+            if (mode == 4 && reads == 3) return -1;     // failed EOF probe
+            if (mode == 5) return static_cast<std::ptrdiff_t>(request) + 1;
+            std::fill_n(dst,request,0x55);
+            return static_cast<std::ptrdiff_t>(request);
+        },output), "incomplete/growing read accepted");
+        require(output == sentinel, "failed checked read replaced output");
+        require(reads <= 3, "read continued after failure");
+    }
+
+    auto output = sentinel;
+    int calls = 0;
+    const auto never = [&](std::uint8_t*, std::size_t) -> std::ptrdiff_t {
+        ++calls;
+        return -1;
+    };
+    require(!read_observed_bytes(0,never,output) &&
+            !read_observed_bytes(std::numeric_limits<std::uintmax_t>::max(),never,output),
+            "empty/unrepresentable extent accepted");
+    require(output == sentinel && calls == 0, "invalid size reached reader");
+    std::printf("[midi] observed reads: 18 fragment schedules, 8 rejected size/read states\n");
+}
+
+void test_opened_file_types(const std::filesystem::path& path) {
+    using namespace resonance;
+    const auto base = make_smf(0,480,{{0,0xb0,1,42,0,0xff,0x2f,0}});
+    MidiFile reference, parsed;
+    require(load_bytes(path,base,reference), "opened file reference");
+    parsed = reference;
+    const std::filesystem::path link(path.string()+".link");
+    std::error_code error;
+    std::filesystem::remove(link,error);
+    error.clear();
+    std::filesystem::create_symlink(path,link,error);
+#ifndef _WIN32
+    require(!error, "ordinary link fixture could not be made");
+#endif
+    if (!error) {
+        require(load_midi_file(link.string(),parsed) && same_metadata(reference,parsed),
+                "link to ordinary file rejected");
+        std::filesystem::remove(link,error);
+        error.clear();
+        std::filesystem::create_symlink(path.string()+".not-present",link,error);
+#ifndef _WIN32
+        require(!error, "dangling link fixture could not be made");
+#endif
+        if (!error) {
+            require(!load_midi_file(link.string(),parsed), "dangling link accepted");
+            require(same_metadata(reference,parsed), "dangling link replaced result");
+            std::filesystem::remove(link,error);
+        }
+    }
+#ifndef _WIN32
+    const auto fifo = path.string()+".fifo";
+    std::filesystem::remove(fifo,error);
+    require(::mkfifo(fifo.c_str(),0600) == 0, "failed to create inert FIFO fixture");
+    require(!load_midi_file(fifo,parsed), "FIFO accepted");
+    require(same_metadata(reference,parsed), "FIFO replaced result");
+    std::filesystem::remove(fifo,error);
+    require(!load_midi_file("/dev/null",parsed), "character device accepted");
+    require(same_metadata(reference,parsed), "device replaced result");
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -821,6 +932,8 @@ int main() {
     test_chunk_inventory(path);
     test_rmid(path);
     test_file_reads(path);
+    test_observed_reads();
+    test_opened_file_types(path);
     test_memory_spans(path);
     std::filesystem::remove(path);
     if (failures == 0) {

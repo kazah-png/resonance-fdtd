@@ -37,6 +37,16 @@ All notable changes to RESONANCE-FDTD are documented here.
 
 ### Fixed
 
+- Bound MIDI file reads to the size of one observed regular-file handle.
+  POSIX nonblocking open plus fstat prevents a substituted FIFO from
+  waiting for input; Windows verifies the disk handle and metadata.
+  Require the complete extent and a clean EOF probe, reject observed
+  metadata changes and close before parsing. Eighteen short-read
+  schedules and eight rejected extent/read states exercise the common
+  loop with opaque bytes; regular and dangling links, FIFO and device
+  checks preserve the previous parser result. This is best-effort
+  observation, not an atomic snapshot or pathname lock.
+
 - Make MIDI import return false for non-regular paths, embedded NULs
   and stream read errors rather than throwing or parsing a truncated
   prefix. Read in checked 16 KiB blocks until clean EOF. Directory and
