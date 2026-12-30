@@ -619,6 +619,148 @@ void test_rmid(const std::filesystem::path& path) {
     std::printf("[midi] RMID wrapper: %d valid layouts, %d invalid layouts\n",accepted,rejected);
 }
 
+void test_container_inspection() {
+    using namespace resonance;
+    int accepted = 0, rejected = 0;
+    const auto alien_smf = [](std::size_t n) {
+        RiffBytes chunk = {'x','t','r','a'};
+        put32(chunk, static_cast<std::uint32_t>(n));
+        constexpr std::uint8_t marker[] = {'M','T','r','k',0,0,0,0,
+                                           'M','T','h','d',0xff};
+        for (std::size_t i = 0; i < n; ++i) chunk.push_back(marker[i % sizeof marker]);
+        return chunk;
+    };
+    const RiffBytes end = {0,0xff,0x2f,0};
+    const RiffBytes meta_end = {0,0xff,0x7f,1,0x80,0,0xff,0x2f,0};
+    for (std::uint16_t format : {std::uint16_t{0},std::uint16_t{1}}) {
+        for (std::uint16_t division : {std::uint16_t{1},std::uint16_t{480},
+                                     std::uint16_t{32767},std::uint16_t{0xe864},
+                                     std::uint16_t{0xe764},std::uint16_t{0xe364},
+                                     std::uint16_t{0xe264}}) {
+            for (std::size_t extra : {0u,1u,7u}) {
+                for (std::size_t opaque : {0u,1u,8u,19u}) {
+                    std::vector<RiffBytes> tracks = {end};
+                    if (format == 1) tracks.push_back(meta_end);
+                    auto smf = make_smf(format,division,tracks);
+                    // Insert an extended header and an opaque chunk before
+                    // the first track; its payload is not a nested chunk.
+                    smf[7] = static_cast<std::uint8_t>(6 + extra);
+                    smf.insert(smf.begin()+14,extra,0xa5);
+                    const auto alien = alien_smf(opaque);
+                    smf.insert(smf.begin()+static_cast<std::ptrdiff_t>(14+extra),
+                               alien.begin(),alien.end());
+                    const auto junk = riff_chunk("JUNK", RiffBytes(opaque,0x80));
+                    const auto wrapper = rmid({junk,riff_chunk("data",smf),junk});
+                    for (bool wrapped : {false,true}) {
+                        const auto& fixture = wrapped ? wrapper : smf;
+                        MidiContainerInfo want;
+                        want.rmid = wrapped;
+                        want.format = format;
+                        want.track_count = static_cast<std::uint16_t>(tracks.size());
+                        want.division = division;
+                        want.header_payload_bytes = static_cast<std::uint32_t>(6+extra);
+                        want.smf_offset = wrapped ? 12+junk.size()+8 : 0;
+                        want.smf_bytes = smf.size();
+                        want.track_payload_bytes = end.size()+(format == 1 ? meta_end.size() : 0);
+                        want.opaque_smf_chunks = 1;
+                        want.opaque_riff_chunks = wrapped ? 2 : 0;
+                        if (division < 0x8000) want.ticks_per_quarter = division;
+                        else {
+                            want.ticks_per_frame = 100;
+                            const int code = 256-(division>>8);
+                            want.smpte_frames_per_second = code == 29 ? 30000.0/1001.0 : code;
+                        }
+                        for (std::size_t offset : {0u,3u}) {
+                            RiffBytes storage(offset,0x55);
+                            storage.insert(storage.end(),fixture.begin(),fixture.end());
+                            storage.insert(storage.end(),7,0xa5);
+                            const auto original = storage;
+                            const std::span<const std::uint8_t> view(storage.data()+offset,fixture.size());
+                            MidiContainerInfo got;
+                            require(inspect_midi_container(view,got),"valid framing inspection");
+                            require(got==want,"incorrect container inventory");
+                            require(storage==original,"inspection modified input");
+                            ++accepted;
+                            MidiFile decoded;
+                            require(parse_midi_bytes(view,decoded),"framing and parser disagree");
+                            require(decoded.format==got.format &&
+                                    decoded.ticks_per_quarter==got.ticks_per_quarter &&
+                                    decoded.ticks_per_frame==got.ticks_per_frame &&
+                                    decoded.smpte_frames_per_second==got.smpte_frames_per_second &&
+                                    decoded.notes.empty() && decoded.controls.empty() &&
+                                    decoded.pitch_bends.empty(),"header projection changed");
+                            // The final track ends exactly at the SMF end:
+                            // every shorter span must fail, even with its
+                            // bytes still present in the backing allocation.
+                            for (std::size_t n=0;n<view.size();++n) {
+                                require(!inspect_midi_container(view.first(n),got),
+                                        "partial container inspection accepted");
+                                require(got==want,"partial inspection changed output");
+                                ++rejected;
+                            }
+                            for (std::size_t n=1;n<=7;++n) {
+                                const auto over=std::span<const std::uint8_t>(storage)
+                                                    .subspan(offset,fixture.size()+n);
+                                require(!inspect_midi_container(over,got),"trailing short chunk accepted");
+                                require(got==want,"trailing inspection changed output");
+                                ++rejected;
+                            }
+                            std::fill(storage.begin(),storage.end(),0);
+                            require(got==want,"inventory borrowed input");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Framing and event validation are intentionally distinct. These
+    // payloads are opaque invalid event bytes, not musical fixtures.
+    MidiContainerInfo framing;
+    MidiFile sentinel;
+    sentinel.duration = 17.0;
+    for (const RiffBytes& payload : {RiffBytes{},RiffBytes{0xff},
+                                     RiffBytes{0,0xff,0x2f,1,0}}) {
+        const auto smf=make_smf(0,480,{payload});
+        require(inspect_midi_container(smf,framing),"opaque track framing rejected");
+        require(framing.track_payload_bytes==payload.size(),"opaque payload extent");
+        require(!parse_midi_bytes(smf,sentinel),"invalid track decoded after framing");
+        require(sentinel.duration==17.0,"failed event parse replaced result");
+        ++accepted;
+    }
+    const auto save = framing;
+    auto duplicate=make_smf(0,480,{end});
+    duplicate.insert(duplicate.end(),{'M','T','h','d',0,0,0,0});
+    auto excessive=make_smf(0,480,{end});
+    excessive.insert(excessive.end(),{'M','T','r','k',0,0,0,0});
+    const auto wrapped_duplicate=rmid({riff_chunk("data",duplicate),
+                                       riff_chunk("data",duplicate)});
+    for (const auto& invalid : {duplicate,excessive,wrapped_duplicate,
+                               make_smf(1,480,{}),make_smf(2,480,{end}),
+                               make_smf(0,0,{end}),make_smf(0,0xe564,{end}),
+                               make_smf(0,0xe700,{end})}) {
+        require(!inspect_midi_container(invalid,framing),"invalid inventory accepted");
+        require(framing==save,"invalid inventory replaced output");
+        ++rejected;
+    }
+    // Maximum declared format-1 track count, each an opaque empty extent;
+    // no event allocation or recursive interpretation is needed to inspect it.
+    RiffBytes many={'M','T','h','d',0,0,0,6,0,1,0xff,0xff,1,0xe0};
+    for (unsigned i=0;i<65535;++i) {
+        many.insert(many.end(),{'M','T','r','k',0,0,0,0});
+    }
+    require(inspect_midi_container(many,framing),"maximum track inventory rejected");
+    require(framing.track_count==65535 && framing.track_payload_bytes==0 &&
+                framing.smf_bytes==many.size(),"maximum track inventory fields");
+    ++accepted;
+    const auto maximum=framing;
+    many.insert(many.end(),{'M','T','r','k',0,0,0,0});
+    require(!inspect_midi_container(many,framing) && framing==maximum,
+            "excess maximum track inventory accepted");
+    ++rejected;
+    std::printf("[midi] container inspection: %d valid, %d invalid spans\n",accepted,rejected);
+}
+
 void test_memory_spans(const std::filesystem::path& path) {
     using namespace resonance;
     int accepted = 0, rejected = 0;
@@ -934,6 +1076,7 @@ int main() {
     test_file_reads(path);
     test_observed_reads();
     test_opened_file_types(path);
+    test_container_inspection();
     test_memory_spans(path);
     std::filesystem::remove(path);
     if (failures == 0) {

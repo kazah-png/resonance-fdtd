@@ -6,6 +6,16 @@ All notable changes to RESONANCE-FDTD are documented here.
 
 ### Added
 
+- Add `inspect_midi_container` for scalar SMF/RMID framing metadata:
+  embedded offset/extent, format, time division, header/track extents,
+  declared track count and opaque chunk counts. Share the complete
+  framing preflight with the event parser, before any event-vector
+  growth. Inspection does not decode track contents or imply that they
+  are valid. 676 accepted and 57,073 rejected inert span inventories
+  verify unaligned bounds, extended headers, opaque chunks, the
+  65,535-track boundary and transactional output.
+
+
 - Expose `parse_midi_bytes` for callers holding SMF/RMID bytes in memory.
   The checked file reader delegates to this same bounded parser; an
   exact read-only span needs no file access, payload copy or retained

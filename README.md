@@ -215,6 +215,19 @@ compared before and after the read, and the handle is closed before
 parsing. Failed reads leave the previous result intact. These are
 best-effort checks of the opened object, not a file lock or an atomic
 snapshot: the input file and path must still remain stable.
+For container diagnostics, `resonance::inspect_midi_container`
+returns a scalar `MidiContainerInfo` inventory from an exact read-only
+span: SMF/RMID kind, embedded SMF offset/extent, format, declared track
+count, raw and decoded time division, header extent, total track payload
+bytes and counts of opaque SMF/RIFF chunks. It validates complete framing
+and supported header fields without decoding any track events or
+allocating an event list. A successful inspection is **not** proof that
+event contents are valid. Both inspection and the full parser share
+the same framing validation, and the full parser completes it before
+growing its raw event/tempo vectors. Failed inspections leave the
+previous inventory unchanged; the input must remain stable and no
+references to it are retained.
+
 Embedding code that already owns SMF/RMID bytes can instead call
 `resonance::parse_midi_bytes(std::span<const std::uint8_t>, MidiFile&)`
 from `io/midi_file.hpp`. It parses exactly that immutable span (including

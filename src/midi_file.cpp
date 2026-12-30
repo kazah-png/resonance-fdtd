@@ -85,7 +85,8 @@ bool fourcc(std::span<const std::uint8_t> data, std::size_t pos, const char* typ
            std::equal(type, type + 4, data.begin() + static_cast<std::ptrdiff_t>(pos));
 }
 
-std::span<const std::uint8_t> smf_payload(std::span<const std::uint8_t> bytes) {
+std::span<const std::uint8_t> smf_payload(std::span<const std::uint8_t> bytes,
+                                          MidiContainerInfo& info) {
     if (!fourcc(bytes, 0, "RIFF")) return bytes;
     // RMID is a RIFF form with one top-level data chunk containing the
     // complete SMF. RIFF lengths are little-endian; each odd child
@@ -94,6 +95,7 @@ std::span<const std::uint8_t> smf_payload(std::span<const std::uint8_t> bytes) {
         le32(bytes, 4) != bytes.size() - 8) {
         return {};
     }
+    info.rmid = true;
     std::span<const std::uint8_t> payload;
     bool found = false;
     std::size_t pos = 12;
@@ -107,6 +109,9 @@ std::span<const std::uint8_t> smf_payload(std::span<const std::uint8_t> bytes) {
             if (found) return {};
             found = true;
             payload = bytes.subspan(body, length);
+            info.smf_offset = body;
+        } else {
+            ++info.opaque_riff_chunks;
         }
         // Keep unknown chunks opaque (including nested LIST/DLS data);
         // validate their entire extent and padding before parsing the SMF.
@@ -114,6 +119,58 @@ std::span<const std::uint8_t> smf_payload(std::span<const std::uint8_t> bytes) {
         pos = end + (length & 1u);
     }
     return found ? payload : std::span<const std::uint8_t>{};
+}
+
+bool inspect_container(std::span<const std::uint8_t> bytes,
+                       MidiContainerInfo& info,
+                       std::span<const std::uint8_t>& data) {
+    data = smf_payload(bytes, info);
+    if (data.size() < 14 || !fourcc(data, 0, "MThd")) return false;
+    info.smf_bytes = data.size();
+    info.header_payload_bytes = be32(data, 4);
+    if (info.header_payload_bytes < 6 ||
+        info.header_payload_bytes > data.size() - 8) return false;
+    info.format = be16(data, 8);
+    info.track_count = be16(data, 10);
+    info.division = be16(data, 12);
+    if (info.track_count == 0 || info.format > 1 ||
+        (info.format == 0 && info.track_count != 1)) return false;
+    if (info.division & 0x8000) {
+        const int frame_code = 256 - (info.division >> 8);
+        info.ticks_per_frame = info.division & 0xFF;
+        if (info.ticks_per_frame == 0) return false;
+        switch (frame_code) {
+            case 24:
+            case 25:
+            case 30: info.smpte_frames_per_second = frame_code; break;
+            case 29: info.smpte_frames_per_second = 30000.0 / 1001.0; break;
+            default: return false;
+        }
+    } else {
+        if (info.division == 0) return false;
+        info.ticks_per_quarter = info.division;
+    }
+
+    // Validate the entire framing before the event decoder can grow any
+    // raw event or tempo vectors. No track payload is interpreted here.
+    std::size_t pos = 8 + static_cast<std::size_t>(info.header_payload_bytes);
+    unsigned tracks = 0;
+    while (pos < data.size()) {
+        if (data.size() - pos < 8) return false;
+        const std::uint32_t len = be32(data, pos + 4);
+        const std::size_t body = pos + 8;
+        if (len > data.size() - body) return false;
+        if (fourcc(data, pos, "MTrk")) {
+            if (++tracks > info.track_count) return false;
+            info.track_payload_bytes += len;  // disjoint spans within data
+        } else if (fourcc(data, pos, "MThd")) {
+            return false;
+        } else {
+            ++info.opaque_smf_chunks;
+        }
+        pos = body + len;
+    }
+    return tracks == info.track_count;
 }
 
 bool parse_track(std::span<const std::uint8_t> data, std::size_t pos,
@@ -338,69 +395,42 @@ bool load_midi_file(const std::string& path, MidiFile& out) {
     return parse_midi_bytes(bytes, out);
 }
 
-bool parse_midi_bytes(std::span<const std::uint8_t> bytes, MidiFile& out) {
-    const auto data = smf_payload(bytes);
-    if (data.size() < 14) return false;
-    if (data[0] != 'M' || data[1] != 'T' || data[2] != 'h' || data[3] != 'd') {
-        return false;
-    }
-    const std::uint32_t header_len = be32(data, 4);
-    if (header_len < 6 || header_len > data.size() - 8) return false;
-    MidiFile parsed;
-    parsed.format = be16(data, 8);
-    const int tracks = be16(data, 10);
-    const int division = be16(data, 12);
-    if (tracks == 0 || parsed.format > 1 || (parsed.format == 0 && tracks != 1)) {
-        return false;
-    }
-    if (division & 0x8000) {
-        // The high byte is a negative SMPTE frame-rate code.
-        const int frame_code = 256 - (division >> 8);
-        parsed.ticks_per_frame = division & 0xFF;
-        if (parsed.ticks_per_frame == 0) return false;
-        switch (frame_code) {
-            case 24:
-            case 25:
-            case 30: parsed.smpte_frames_per_second = frame_code; break;
-            case 29: parsed.smpte_frames_per_second = 30000.0 / 1001.0; break;
-            default: return false;
-        }
-        parsed.ticks_per_quarter = 0;
-    } else {
-        if (division == 0) return false;
-        parsed.ticks_per_quarter = division;
-    }
+bool inspect_midi_container(std::span<const std::uint8_t> bytes,
+                            MidiContainerInfo& out) {
+    MidiContainerInfo info;
+    std::span<const std::uint8_t> data;
+    if (!inspect_container(bytes, info, data)) return false;
+    out = info;
+    return true;
+}
 
-    std::size_t pos = 8 + static_cast<std::size_t>(header_len);
+bool parse_midi_bytes(std::span<const std::uint8_t> bytes, MidiFile& out) {
+    MidiContainerInfo info;
+    std::span<const std::uint8_t> data;
+    if (!inspect_container(bytes, info, data)) return false;
+    MidiFile parsed;
+    parsed.format = info.format;
+    parsed.ticks_per_quarter = info.ticks_per_quarter;
+    parsed.ticks_per_frame = info.ticks_per_frame;
+    parsed.smpte_frames_per_second = info.smpte_frames_per_second;
+    std::size_t pos = 8 + static_cast<std::size_t>(info.header_payload_bytes);
     std::vector<RawNote> raw;
     std::vector<RawControl> raw_controls;
     std::vector<RawPitch> raw_pitches;
     std::vector<Tempo> tempos;
-    int parsed_tracks = 0;
     std::uint64_t end_tick = 0;
-    // The header counts track chunks, not the end of the file. Walk
-    // every remaining chunk, including opaque extensions after the last
-    // declared track, so truncated or extra chunks cannot go unnoticed.
+    // The complete inventory was checked with the same stable input
+    // span. Only now decode event payloads, in the original track order.
     while (pos < data.size()) {
-        if (data.size() - pos < 8) return false;
         const std::uint32_t len = be32(data, pos + 4);
         const std::size_t body = pos + 8;
-        if (len > data.size() - body) return false;
-        if (data[pos] == 'M' && data[pos + 1] == 'T' && data[pos + 2] == 'r' &&
-            data[pos + 3] == 'k') {
-            if (parsed_tracks == tracks) return false;
-            if (!parse_track(data, body, body + len, raw, raw_controls, raw_pitches,
-                             tempos, end_tick)) {
-                return false;
-            }
-            ++parsed_tracks;
-        } else if (data[pos] == 'M' && data[pos + 1] == 'T' && data[pos + 2] == 'h' &&
-                   data[pos + 3] == 'd') {
-            return false;  // The sole header must be the first chunk.
+        if (fourcc(data, pos, "MTrk") &&
+            !parse_track(data, body, body + len, raw, raw_controls, raw_pitches,
+                         tempos, end_tick)) {
+            return false;
         }
         pos = body + len;
     }
-    if (parsed_tracks != tracks) return false;
 
     if (parsed.ticks_per_frame == 0) index_tempos(tempos, parsed.ticks_per_quarter);
 
