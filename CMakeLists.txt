@@ -112,6 +112,15 @@ if(BUILD_TESTING)
     target_link_libraries(test_midi PRIVATE resonance_core)
     add_test(NAME midi_parser COMMAND test_midi)
 
+    # Framing-only CLI test, without requiring Python to build the library.
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME midi_inspection_cli
+                 COMMAND "${Python3_EXECUTABLE}"
+                         "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_midi_inspect.py"
+                         "$<TARGET_FILE:resonance-fdtd>")
+    endif()
+
     foreach(test_target test_cfl_stability test_modal_freqs test_simd_kernels
             test_polyphony test_midi)
         if(MSVC)

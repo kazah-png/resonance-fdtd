@@ -6,6 +6,12 @@ All notable changes to RESONANCE-FDTD are documented here.
 
 ### Added
 
+- Expose framing-only `inspect_midi_file` and `--inspect-midi` JSON
+  diagnostics. Reuse the checked regular-file snapshot reader, but
+  do not decode event payloads, initialize audio or render anything.
+  Inert SMF/RMID prefix and path checks preserve the previous
+  inventory on failure; CLI tests verify every scalar field.
+
 - Add `inspect_midi_container` for scalar SMF/RMID framing metadata:
   embedded offset/extent, format, time division, header/track extents,
   declared track count and opaque chunk counts. Share the complete

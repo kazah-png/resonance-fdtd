@@ -228,6 +228,23 @@ growing its raw event/tempo vectors. Failed inspections leave the
 previous inventory unchanged; the input must remain stable and no
 references to it are retained.
 
+For a path rather than an in-memory span, `resonance::inspect_midi_file`
+uses the same checked regular-file snapshot as the full loader without
+decoding tracks. The command-line version emits a single schema-1 JSON
+object with the above scalar fields and `"events_validated":false`:
+
+```bash
+./build/resonance-fdtd --inspect-midi song.mid
+```
+
+It creates no output file, initializes no audio engine and does not
+publish the path or event payload. Invalid framing, unreadable paths
+or incorrect argument counts return 2 with a diagnostic on stderr and
+no JSON on stdout. The framing-only CLI regression runs through CTest
+when Python is available, or directly with
+`python tools/test_midi_inspect.py ./build/resonance-fdtd`.
+
+
 Embedding code that already owns SMF/RMID bytes can instead call
 `resonance::parse_midi_bytes(std::span<const std::uint8_t>, MidiFile&)`
 from `io/midi_file.hpp`. It parses exactly that immutable span (including

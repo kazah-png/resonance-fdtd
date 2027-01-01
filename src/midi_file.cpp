@@ -376,14 +376,11 @@ bool read_regular_file(const std::filesystem::path& path,
 }
 #endif
 
-}  // namespace
-
-bool load_midi_file(const std::string& path, MidiFile& out) {
+bool read_midi_snapshot(const std::string& path, std::vector<std::uint8_t>& bytes) {
     // Keep links to regular files supported, but reject known special
     // entries before opening. The opened handle supplies the authoritative
     // kind and extent; metadata checks are best effort, not a file lock.
     if (path.find('\0') != std::string::npos) return false;
-    std::vector<std::uint8_t> bytes;
     try {
         const std::filesystem::path source(path);
         std::error_code error;
@@ -392,7 +389,19 @@ bool load_midi_file(const std::string& path, MidiFile& out) {
     } catch (const std::filesystem::filesystem_error&) {
         return false;
     }
-    return parse_midi_bytes(bytes, out);
+    return true;
+}
+
+}  // namespace
+
+bool load_midi_file(const std::string& path, MidiFile& out) {
+    std::vector<std::uint8_t> bytes;
+    return read_midi_snapshot(path, bytes) && parse_midi_bytes(bytes, out);
+}
+
+bool inspect_midi_file(const std::string& path, MidiContainerInfo& out) {
+    std::vector<std::uint8_t> bytes;
+    return read_midi_snapshot(path, bytes) && inspect_midi_container(bytes, out);
 }
 
 bool inspect_midi_container(std::span<const std::uint8_t> bytes,

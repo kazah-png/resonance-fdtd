@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,7 @@ void print_help() {
         << "  resonance-fdtd --render-demo <file.wav>      6.4 s stereo demo\n"
         << "  resonance-fdtd --render <preset> <file.wav>  preset: gong|string|bow|demo\n"
         << "  resonance-fdtd --render-midi <in.mid> <out.wav>  polyphonic SMF render\n"
+        << "  resonance-fdtd --inspect-midi <in.mid>       framing metadata as JSON; no rendering\n"
         << "  resonance-fdtd --realtime                    live audio + keyboard control\n"
         << "  resonance-fdtd --midi-input                  live MIDI keyboard (Windows)\n"
         << "  resonance-fdtd --info                        build, SIMD and CFL report\n"
@@ -45,6 +47,33 @@ void print_help() {
         << "Realtime keys:  g strike gong   p pluck string   b bow string\n"
         << "                1-8 polyphonic notes (C3..E5)   0 all notes off\n"
         << "                a/d azimuth     r reset          q quit\n";
+}
+
+int inspect_midi(const std::string& path) {
+    resonance::MidiContainerInfo info;
+    if (!resonance::inspect_midi_file(path, info)) {
+        std::cerr << "MIDI container inspection failed\n";
+        return 2;
+    }
+    // Only numeric framing metadata and fixed labels: no path,
+    // chunk contents, event information or synthesis.
+    std::cout << "{\"schema\":1,\"container\":\""
+              << (info.rmid ? "RMID" : "SMF") << "\",\"format\":" << info.format
+              << ",\"track_count\":" << info.track_count
+              << ",\"division\":" << info.division
+              << ",\"header_payload_bytes\":" << info.header_payload_bytes
+              << ",\"smf_offset\":" << info.smf_offset
+              << ",\"smf_bytes\":" << info.smf_bytes
+              << ",\"track_payload_bytes\":" << info.track_payload_bytes
+              << ",\"opaque_smf_chunks\":" << info.opaque_smf_chunks
+              << ",\"opaque_riff_chunks\":" << info.opaque_riff_chunks
+              << ",\"ticks_per_quarter\":" << info.ticks_per_quarter
+              << ",\"ticks_per_frame\":" << info.ticks_per_frame
+              << ",\"smpte_frames_per_second\":"
+              << std::setprecision(std::numeric_limits<double>::max_digits10)
+              << info.smpte_frames_per_second
+              << ",\"events_validated\":false}\n";
+    return 0;
 }
 
 void add_event(std::vector<ScheduledCommand>& schedule, double t, Command::Type type,
@@ -402,6 +431,13 @@ int main(int argc, char** argv) {
     if (mode == "--help" || mode == "-h") {
         print_help();
         return 0;
+    }
+    if (mode == "--inspect-midi") {
+        if (argc != 3) {
+            std::cerr << "Usage: --inspect-midi <in.mid>\n";
+            return 2;
+        }
+        return inspect_midi(argv[2]);
     }
     if (mode == "--info") {
         return print_info();

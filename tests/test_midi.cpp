@@ -945,6 +945,57 @@ void test_observed_reads() {
     std::printf("[midi] observed reads: 18 fragment schedules, 8 rejected size/read states\n");
 }
 
+void test_file_inspection(const std::filesystem::path& path) {
+    using namespace resonance;
+    // Inert, deliberately malformed event payloads are valid framing.
+    int accepted = 0, rejected = 0;
+    for (const std::uint16_t div : {std::uint16_t{480}, std::uint16_t{0xe364}}) {
+        const auto smf = make_smf(1, div, {{0x80}, {0xff, 0x80, 0x80}});
+        const auto junk = riff_chunk("JUNK",{0xde,0xad,0xbe});
+        for (const auto& bytes : {smf, rmid({junk,riff_chunk("data",smf),junk})}) {
+            MidiContainerInfo want, got;
+            require(inspect_midi_container(bytes, want), "inert span inventory");
+            MidiFile unused;
+            require(!load_bytes(path, bytes, unused), "malformed events decoded");
+            require(inspect_midi_file(path.string(), got) && got == want,
+                    "file framing differs from span");
+            ++accepted;
+            for (std::size_t n = 0; n < bytes.size(); ++n) {
+                {
+                    std::ofstream file(path,std::ios::binary | std::ios::trunc);
+                    file.write(reinterpret_cast<const char*>(bytes.data()),
+                               static_cast<std::streamsize>(n));
+                    require(static_cast<bool>(file), "could not write incomplete inventory");
+                }
+                require(!inspect_midi_file(path.string(), got) && got == want,
+                        "incomplete framing accepted or replaced previous inventory");
+                ++rejected;
+            }
+        }
+    }
+    MidiContainerInfo sentinel;
+    sentinel.format = 99;
+    auto got = sentinel;
+    const auto missing = path.string()+".not-present";
+    for (const auto& bad : {missing,path.parent_path().string(),path.string()+std::string("\0x",2)}) {
+        require(!inspect_midi_file(bad,got) && got==sentinel,
+                "invalid path accepted or inventory modified");
+        ++rejected;
+    }
+#ifndef _WIN32
+    const auto fifo = path.string()+".inspect-fifo";
+    std::error_code error;
+    std::filesystem::remove(fifo,error);
+    require(::mkfifo(fifo.c_str(),0600)==0,"could not create inert inspection FIFO");
+    require(!inspect_midi_file(fifo,got) && got==sentinel,"inspection FIFO accepted");
+    std::filesystem::remove(fifo,error);
+    require(!inspect_midi_file("/dev/null",got) && got==sentinel,"inspection device accepted");
+    rejected+=2;
+#endif
+    std::printf("[midi] file inspection: %d accepted, %d rejected inventories/paths\n",
+                accepted,rejected);
+}
+
 void test_opened_file_types(const std::filesystem::path& path) {
     using namespace resonance;
     const auto base = make_smf(0,480,{{0,0xb0,1,42,0,0xff,0x2f,0}});
@@ -1077,6 +1128,7 @@ int main() {
     test_observed_reads();
     test_opened_file_types(path);
     test_container_inspection();
+    test_file_inspection(path);
     test_memory_spans(path);
     std::filesystem::remove(path);
     if (failures == 0) {

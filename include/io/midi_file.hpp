@@ -67,6 +67,11 @@ struct MidiContainerInfo {
 bool inspect_midi_container(std::span<const std::uint8_t> bytes,
                             MidiContainerInfo& out);
 
+// Read the observed complete regular-file extent using the same snapshot
+// checks as load_midi_file, then inspect framing only. No event decoding or
+// retained bytes/handle; failure leaves the output unchanged.
+bool inspect_midi_file(const std::string& path, MidiContainerInfo& out);
+
 // Parse exactly the supplied read-only bytes; no file access or borrowed output.
 // Returns false on malformed data or unsupported formats (only 0/1).
 // The caller must keep the supplied byte span stable during the call.
